@@ -192,8 +192,6 @@ func underSystemd() bool {
 	return os.Getenv("JOURNAL_STREAM") != ""
 }
 
-// ── lifecycle ─────────────────────────────────────────────────────────────────
-
 // Run is the daemon itself: it blocks, organising ~/Downloads until it
 // receives SIGINT or SIGTERM.
 func Run() error {

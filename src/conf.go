@@ -41,7 +41,7 @@ func DefaultConfig() *Config {
 			{Extension: ".html", Location: "web/html"},
 			{Extension: ".css", Location: "web/css"},
 			{Extension: ".js", Location: "web/javascript"},
-			{Extension: ".py", Location: "code/python"},
+			{Extension: ".ipynb", Location: "code/python"},
 			{Extension: ".zip", Location: "archives/zip"},
 			{Extension: ".tar", Location: "archives/tar"},
 		},
