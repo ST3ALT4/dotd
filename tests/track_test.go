@@ -12,18 +12,21 @@ import (
 )
 
 // minimalCfg builds a Config that maps .pdf → docs/pdf and .png → images/png.
-func minimalCfg() *src.Config {
-	return &src.Config{
-		Files: []src.FileConfig{
-			{Extension: ".pdf", Location: "docs/pdf"},
-			{Extension: ".png", Location: "images/png"},
-		},
+func minimalCfg(t *testing.T) *src.Config {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "dotd.conf")
+	if err := os.WriteFile(p, []byte(".pdf = docs/pdf\n.png = images/png\n"), 0o644); err != nil {
+		t.Fatalf("write minimalCfg: %v", err)
 	}
+	return src.NewConfigForPath(p)
 }
 
 // touch creates an empty file at path, failing the test on error.
 func touch(t *testing.T, path string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
 	if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
 		t.Fatalf("touch %s: %v", path, err)
 	}
@@ -52,10 +55,7 @@ func TestScan_DoesNotMoveNewFile(t *testing.T) {
 	// A file seen for the first time must NOT be moved — we need two
 	// consecutive scans with identical size/mtime before moving.
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	touch(t, filepath.Join(root, "report.pdf"))
 
@@ -73,10 +73,7 @@ func TestScan_DoesNotMoveNewFile(t *testing.T) {
 
 func TestScan_MovesStableFileOnSecondScan(t *testing.T) {
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	touch(t, filepath.Join(root, "photo.png"))
 
@@ -96,10 +93,7 @@ func TestScan_MovesStableFileOnSecondScan(t *testing.T) {
 func TestScan_ChangingFileIsNotMoved(t *testing.T) {
 	// Simulate a file that grows between scans (still downloading).
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	p := filepath.Join(root, "big.pdf")
 	if err := os.WriteFile(p, []byte("part1"), 0o644); err != nil {
@@ -127,10 +121,7 @@ func TestScan_ChangingFileIsNotMoved(t *testing.T) {
 
 func TestScan_SkipsPartialExtensions(t *testing.T) {
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	partials := []string{
 		"download.crdownload",
@@ -157,10 +148,7 @@ func TestScan_SkipsPartialExtensions(t *testing.T) {
 
 func TestScan_SkipsHiddenFiles(t *testing.T) {
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	touch(t, filepath.Join(root, ".hidden.pdf"))
 
@@ -176,10 +164,7 @@ func TestScan_SkipsHiddenFiles(t *testing.T) {
 
 func TestScan_SkipsUnknownExtensions(t *testing.T) {
 	root := t.TempDir()
-	cfg := minimalCfg() // only .pdf and .png configured
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t) // only .pdf and .png configured
 
 	touch(t, filepath.Join(root, "notes.xyz"))
 
@@ -194,10 +179,7 @@ func TestScan_SkipsUnknownExtensions(t *testing.T) {
 
 func TestScan_SkipsSubdirectories(t *testing.T) {
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	// Create a sub-directory; tracker should not attempt to move it.
 	subDir := filepath.Join(root, "subdir")
@@ -218,10 +200,7 @@ func TestScan_SkipsSubdirectories(t *testing.T) {
 
 func TestScan_RenamesOnCollision(t *testing.T) {
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	// Pre-populate the destination so the tracker must pick an alternate name.
 	destDir := filepath.Join(root, "docs/pdf")
@@ -242,10 +221,7 @@ func TestScan_RenamesOnCollision(t *testing.T) {
 
 func TestScan_MultipleCollisionsIncrementSuffix(t *testing.T) {
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	destDir := filepath.Join(root, "docs/pdf")
 	// Occupy "doc.pdf" and "doc (1).pdf" ahead of time.
@@ -270,10 +246,7 @@ func TestPoll_SkipsWhenMtimeUnchangedAndNoPending(t *testing.T) {
 	// If the directory mtime hasn't changed and there are no pending files,
 	// Poll must not invoke Scan (files must stay in root).
 	root := t.TempDir()
-	cfg := minimalCfg()
-	if err := src.CreateFileSystem(root, cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := minimalCfg(t)
 
 	tracker := src.NewTracker(root, cfg)
 	tracker.Poll() // seeds lastMod with current mtime

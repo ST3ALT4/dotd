@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,6 +223,8 @@ func Run() error {
 		log.SetOutput(rw)
 	}
 
+	debug.SetGCPercent(20)
+
 	cfg, err := InitConfig()
 	if err != nil {
 		return err
@@ -230,17 +233,22 @@ func Run() error {
 	if err != nil {
 		return err
 	}
-	if err := CreateFileSystem(root, cfg); err != nil {
-		return err
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return fmt.Errorf("creating root %s: %w", root, err)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
+	reloadCh := make(chan os.Signal, 1)
+	signal.Notify(reloadCh, syscall.SIGHUP)
+	defer signal.Stop(reloadCh)
+
 	log.Printf("dotd started (pid %d), watching %s", os.Getpid(), root)
 
 	t := NewTracker(root, cfg)
 	t.Poll()
+	debug.FreeOSMemory()
 
 	ticker := time.NewTicker(scanInterval)
 	defer ticker.Stop()
@@ -250,6 +258,10 @@ func Run() error {
 		case <-ctx.Done():
 			log.Println("dotd stopped")
 			return nil
+		case <-reloadCh:
+			log.Println("reloading: scanning directory against config")
+			t.Scan()
+			debug.FreeOSMemory()
 		case <-ticker.C:
 			t.Poll()
 		}
@@ -325,6 +337,20 @@ func Stop() error {
 		}
 	}
 	return fmt.Errorf("pid %d did not exit within 5s", pid)
+}
+
+// Reload signals the running daemon (via SIGHUP) to rescan ~/Downloads
+// against dotd.conf.
+func Reload() error {
+	pid, ok := runningPID()
+	if !ok {
+		return errors.New("dotd is not running")
+	}
+	if err := syscall.Kill(pid, syscall.SIGHUP); err != nil {
+		return fmt.Errorf("signalling pid %d: %w", pid, err)
+	}
+	fmt.Printf("sent reload signal to dotd (pid %d)\n", pid)
+	return nil
 }
 
 // Status prints whether the daemon is running and whether it starts on boot.

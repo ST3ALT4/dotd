@@ -12,6 +12,7 @@ const usage = `dotd - keeps ~/Downloads organised
 Usage:
   dotd start       start the daemon in the background
   dotd stop        stop the daemon
+  dotd reload      rescan ~/Downloads against dotd.conf
   dotd status      show whether it is running / starts on boot
   dotd install     start on boot (systemd user service) and start now
   dotd uninstall   remove start-on-boot
@@ -34,6 +35,8 @@ func main() {
 		err = src.Start()
 	case "stop":
 		err = src.Stop()
+	case "reload":
+		err = src.Reload()
 	case "status":
 		src.Status()
 	case "install":

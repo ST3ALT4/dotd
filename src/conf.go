@@ -1,7 +1,7 @@
 package src
 
 import (
-	"encoding/json"
+	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,44 +12,47 @@ import (
 
 const (
 	appDirName     = "dotd"
-	configFileName = "conf.json"
+	configFileName = "dotd.conf"
 )
 
 // FileConfig maps a file extension to the folder (relative to the root)
 // where files with that extension should be placed.
 type FileConfig struct {
-	Extension string `json:"extension"`
-	Location  string `json:"location"`
+	Extension string
+	Location  string
 }
 
-// Config is the top-level structure of conf.json.
+// Config holds the path to dotd.conf and evaluates rules lazily from disk
+// so idle memory usage stays minimal.
 type Config struct {
-	Files []FileConfig `json:"files"`
+	path string
 }
 
-// DefaultConfig returns the built-in configuration.
-func DefaultConfig() *Config {
-	return &Config{
-		Files: []FileConfig{
-			{Extension: ".pdf", Location: "docs/pdf"},
-			{Extension: ".png", Location: "images/png"},
-			{Extension: ".jpg", Location: "images/jpg"},
-			{Extension: ".txt", Location: "docs/text"},
-			{Extension: ".md", Location: "docs/markdown"},
-			{Extension: ".xlsx", Location: "docs/excel"},
-			{Extension: ".pptx", Location: "docs/presentations"},
-			{Extension: ".html", Location: "web/html"},
-			{Extension: ".css", Location: "web/css"},
-			{Extension: ".js", Location: "web/javascript"},
-			{Extension: ".ipynb", Location: "code/python"},
-			{Extension: ".zip", Location: "archives/zip"},
-			{Extension: ".tar", Location: "archives/tar"},
-		},
+// NewConfigForPath returns a Config backed by the given file path.
+func NewConfigForPath(path string) *Config {
+	return &Config{path: path}
+}
+
+// DefaultEntries returns the built-in extension-to-folder rules.
+func DefaultEntries() []FileConfig {
+	return []FileConfig{
+		{Extension: ".pdf", Location: "docs/pdf"},
+		{Extension: ".png", Location: "images/png"},
+		{Extension: ".jpg", Location: "images/jpg"},
+		{Extension: ".txt", Location: "docs/text"},
+		{Extension: ".md", Location: "docs/markdown"},
+		{Extension: ".xlsx", Location: "docs/excel"},
+		{Extension: ".pptx", Location: "docs/presentations"},
+		{Extension: ".html", Location: "web/html"},
+		{Extension: ".css", Location: "web/css"},
+		{Extension: ".js", Location: "web/javascript"},
+		{Extension: ".ipynb", Location: "code/python"},
+		{Extension: ".zip", Location: "archives/zip"},
+		{Extension: ".tar", Location: "archives/tar"},
 	}
 }
 
-// configPath returns ~/.config/dotd/conf.json, expanded properly.
-// (os.ReadFile does not expand "~", so we resolve the home dir ourselves.)
+// configPath returns ~/.config/dotd/dotd.conf, expanded properly.
 func configPath() (dir string, file string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -59,110 +62,96 @@ func configPath() (dir string, file string, err error) {
 	return dir, filepath.Join(dir, configFileName), nil
 }
 
-// writeConfig serialises cfg as indented JSON to path.
-func writeConfig(path string, cfg *Config) error {
-	out, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("serialising config: %w", err)
+// writeDefaultConfig writes the built-in rules to path in "ext = location" format.
+func writeDefaultConfig(path string) error {
+	var b strings.Builder
+	b.WriteString("# dotd configuration: <extension> = <destination_folder>\n")
+	for _, f := range DefaultEntries() {
+		fmt.Fprintf(&b, "%s = %s\n", f.Extension, f.Location)
 	}
-	if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 	return nil
 }
 
-// parseConfig deserialises and validates raw JSON bytes.
-func parseConfig(data []byte) (*Config, error) {
-	var cfg Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("parsing config: %w", err)
+// parseLine parses a single non-empty, non-comment config line ("ext = location").
+func parseLine(line string) (string, string, error) {
+	extRaw, locRaw, ok := strings.Cut(line, "=")
+	if !ok {
+		return "", "", fmt.Errorf("expected 'extension = location', got %q", line)
 	}
-	if err := cfg.normalize(); err != nil {
-		return nil, err
+
+	ext := strings.ToLower(strings.TrimSpace(extRaw))
+	if ext == "" || ext == "." {
+		return "", "", errors.New("empty extension")
 	}
-	return &cfg, nil
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+
+	loc := filepath.Clean(strings.TrimSpace(locRaw))
+	if loc == "." || filepath.IsAbs(loc) || loc == ".." ||
+		strings.HasPrefix(loc, ".."+string(filepath.Separator)) {
+		return "", "", fmt.Errorf("extension %q: invalid location %q (must be a relative path inside the root)", ext, locRaw)
+	}
+	return ext, loc, nil
 }
 
-// normalize lowercases extensions, ensures the leading dot, and rejects
-// empty, duplicate, absolute or parent-escaping locations.
-func (c *Config) normalize() error {
-	seen := make(map[string]bool, len(c.Files))
-	for i := range c.Files {
-		f := &c.Files[i]
-
-		ext := strings.ToLower(strings.TrimSpace(f.Extension))
-		if ext == "" || ext == "." {
-			return fmt.Errorf("entry %d: empty extension", i)
-		}
-		if !strings.HasPrefix(ext, ".") {
-			ext = "." + ext
-		}
-		if seen[ext] {
-			return fmt.Errorf("duplicate extension %q", ext)
-		}
-		seen[ext] = true
-		f.Extension = ext
-
-		loc := filepath.Clean(strings.TrimSpace(f.Location))
-		if loc == "." || filepath.IsAbs(loc) || loc == ".." ||
-			strings.HasPrefix(loc, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("extension %q: invalid location %q (must be a relative path inside the root)", ext, f.Location)
-		}
-		f.Location = loc
-	}
-	return nil
-}
-
-// LocationFor returns the destination folder for a file extension.
+// LocationFor lazily searches dotd.conf on disk for the destination folder
+// matching ext, avoiding holding the full rule set in memory.
 func (c *Config) LocationFor(ext string) (string, bool) {
-	ext = strings.ToLower(ext)
-	for _, f := range c.Files {
-		if f.Extension == ext {
-			return f.Location, true
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if ext == "" || ext == "." {
+		return "", false
+	}
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+
+	f, err := os.Open(c.path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		ruleExt, loc, err := parseLine(line)
+		if err != nil {
+			continue
+		}
+		if ruleExt == ext {
+			return loc, true
 		}
 	}
 	return "", false
 }
 
-// InitConfig loads ~/.config/dotd/conf.json. If the directory or file is
-// missing, they are created with the default configuration.
+// InitConfig ensures ~/.config/dotd/dotd.conf exists (creating it with defaults
+// if missing) and returns a lazy Config handle.
 func InitConfig() (*Config, error) {
 	dir, file, err := configPath()
 	if err != nil {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(file)
-	if err == nil {
-		return parseConfig(data)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(file); err == nil {
+		return &Config{path: file}, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("reading %s: %w", file, err)
 	}
 
-	// Not found: create directory + default config.
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", dir, err)
 	}
-	cfg := DefaultConfig()
-	if err := writeConfig(file, cfg); err != nil {
+	if err := writeDefaultConfig(file); err != nil {
 		return nil, err
 	}
 	fmt.Println("Created default config at", file)
-	return cfg, nil
-}
-
-// CreateFileSystem creates every destination folder from the config under
-// root. Existing folders are left untouched.
-func CreateFileSystem(root string, cfg *Config) error {
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return fmt.Errorf("creating root %s: %w", root, err)
-	}
-	for _, f := range cfg.Files {
-		target := filepath.Join(root, f.Location)
-		if err := os.MkdirAll(target, 0o755); err != nil {
-			return fmt.Errorf("creating %s: %w", target, err)
-		}
-	}
-	return nil
+	return &Config{path: file}, nil
 }
