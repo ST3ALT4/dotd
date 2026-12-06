@@ -19,6 +19,7 @@ Make sure `~/.local/bin` is in your `PATH`.
 ```bash
 dotd start       # start in the background
 dotd stop        # stop it
+dotd reload      # rescan ~/Downloads against dotd.conf
 dotd status      # is it running? does it start on boot?
 dotd install     # start on boot and start now
 dotd uninstall   # remove start on boot
@@ -29,21 +30,18 @@ To have it start automatically when your system boots, run `dotd install` once.
 
 ## Configuration
 
-On first run, dotd creates `~/.config/dotd/conf.json`:
+On first run, dotd creates `~/.config/dotd/dotd.conf`:
 
-```json
-{
-  "files": [
-    { "extension": ".pdf", "location": "docs/pdf" },
-    { "extension": ".png", "location": "images/png" }
-  ]
-}
+```ini
+# dotd configuration: <extension> = <destination_folder>
+.pdf = docs/pdf
+.png = images/png
 ```
 
-Each entry maps a file extension to a folder inside `~/Downloads`. Edit the file to add your own, then restart dotd:
+Each entry maps a file extension to a folder inside `~/Downloads`. Edit the file to add your own, then run `dotd reload` to rescan `~/Downloads` immediately (new changes are also picked up automatically):
 
 ```bash
-dotd stop && dotd start
+dotd reload
 ```
 
 ## How it works
