@@ -30,27 +30,45 @@ To have it start automatically when your system boots, run `dotd install` once.
 
 ## Configuration
 
-On first run, dotd creates `~/.config/dotd/dotd.conf`:
+On first run, dotd creates `~/.config/dotd/dotd.conf` with a categorized set of defaults. The file is nested: a key with no value is a folder, and a key followed by extensions is a leaf. Files with those extensions go to the folder formed by the keys above, inside `~/Downloads`.
 
-```ini
-# dotd configuration: <extension> = <destination_folder>
-.pdf = docs/pdf
-.png = images/png
+```yaml
+docs:
+  pdf: .pdf
+  word: .doc .docx .odt .rtf
+  excel: .xls .xlsx .ods .csv
+images:
+  png: .png
+  jpg: .jpg .jpeg
+video:
+  mkv: .mkv
 ```
 
-Each entry maps a file extension to a folder inside `~/Downloads`. Edit the file to add your own, then run `dotd reload` to rescan `~/Downloads` immediately (new changes are also picked up automatically):
+The default tree covers `docs`, `images`, `audio`, `video`, `archives`, `installers`, `web` and `code`. Open the file to see every extension.
+
+- Extensions can be separated by spaces or commas, with or without a leading dot, in any case.
+- `#` starts a comment. Indent with spaces, not tabs.
+- `docs/pdf: .pdf` also works as shorthand for a nested path.
+- Old-style lines like `.pdf = docs/pdf` still work, and can be mixed in.
+- Paths must stay inside `~/Downloads` (no absolute paths, no `..`).
+- The first matching rule wins, so put overrides above the generic ones.
+
+Edit the file to add your own, then run `dotd reload` to rescan `~/Downloads` immediately (new changes are also picked up automatically):
 
 ```bash
 dotd reload
 ```
 
+Existing config files are never rewritten. To adopt the newer defaults, rename `~/.config/dotd/dotd.conf` and restart dotd.
+
 ## How it works
 
-- dotd checks the modified time of `~/Downloads` and only scans the folder when something changed.
+- dotd checks the modified time of `~/Downloads` and of each destination folder in `dotd.conf`, and only scans when something changed.
 - A file is moved only after its size stops changing, so downloads in progress are left alone.
 - Unfinished browser downloads (`.crdownload`, `.part`, `.tmp`) are ignored.
 - If a file with the same name already exists, the new one is renamed, like `report (1).pdf`.
-- Only files directly in `~/Downloads` are moved. Existing subfolders are not touched.
+- Files directly in `~/Downloads` are moved. Destination folders named in `dotd.conf` are also checked: a file whose extension maps to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
+- After editing rules, `dotd reload` rechecks everything, including folders you removed from the config.
 
 ## Logs
 

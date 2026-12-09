@@ -258,3 +258,126 @@ func TestPoll_SkipsWhenMtimeUnchangedAndNoPending(t *testing.T) {
 	tracker.Poll()
 	// No assertions about moves — just ensure no crash and no files in wrong place.
 }
+
+// ── destination folders ───────────────────────────────────────────────────────
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func TestScan_MovesMisplacedFileInDestFolder(t *testing.T) {
+	root := t.TempDir()
+	cfg := minimalCfg(t)
+
+	touch(t, filepath.Join(root, "docs/pdf", "x.png"))
+
+	tracker := src.NewTracker(root, cfg)
+	tracker.Scan()
+	tracker.Scan()
+
+	if !exists(filepath.Join(root, "images/png", "x.png")) {
+		t.Error("misplaced .png should have moved to images/png")
+	}
+	if exists(filepath.Join(root, "docs/pdf", "x.png")) {
+		t.Error("misplaced .png should be gone from docs/pdf")
+	}
+}
+
+func TestScan_LeavesCorrectlyPlacedFile(t *testing.T) {
+	root := t.TempDir()
+	cfg := minimalCfg(t)
+
+	touch(t, filepath.Join(root, "docs/pdf", "ok.pdf"))
+
+	tracker := src.NewTracker(root, cfg)
+	tracker.Scan()
+	tracker.Scan()
+
+	if !exists(filepath.Join(root, "docs/pdf", "ok.pdf")) {
+		t.Error("file already in its rule folder must not move")
+	}
+}
+
+func TestScan_LeavesNonDestSubfolderAlone(t *testing.T) {
+	root := t.TempDir()
+	cfg := minimalCfg(t)
+
+	touch(t, filepath.Join(root, "project", "logo.png"))
+
+	tracker := src.NewTracker(root, cfg)
+	tracker.Scan()
+	tracker.Scan()
+
+	if !exists(filepath.Join(root, "project", "logo.png")) {
+		t.Error("file in a non-destination subfolder must not move")
+	}
+}
+
+func TestScan_LeavesNoRuleFileInDestFolder(t *testing.T) {
+	root := t.TempDir()
+	cfg := minimalCfg(t)
+
+	touch(t, filepath.Join(root, "docs/pdf", "notes.xyz"))
+
+	tracker := src.NewTracker(root, cfg)
+	tracker.Scan()
+	tracker.Scan()
+
+	if !exists(filepath.Join(root, "docs/pdf", "notes.xyz")) {
+		t.Error("file with no rule must stay put")
+	}
+}
+
+func TestScan_ReloadMovesFilesAfterRuleEdit(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(t.TempDir(), "dotd.conf")
+	if err := os.WriteFile(p, []byte(".pdf = docs/pdf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := src.NewConfigForPath(p)
+
+	touch(t, filepath.Join(root, "docs/pdf", "a.pdf"))
+	tracker := src.NewTracker(root, cfg)
+	tracker.Scan()
+	tracker.Scan()
+	if !exists(filepath.Join(root, "docs/pdf", "a.pdf")) {
+		t.Fatal("a.pdf should be in place before the rule edit")
+	}
+
+	// Rule edit: pdfs now belong in papers/.
+	if err := os.WriteFile(p, []byte(".pdf = papers\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tracker.Scan() // what `dotd reload` triggers
+	tracker.Scan()
+
+	if !exists(filepath.Join(root, "papers", "a.pdf")) {
+		t.Error("a.pdf should have moved to papers/ after the rule edit")
+	}
+}
+
+func TestPoll_DetectsChangeInDestFolder(t *testing.T) {
+	root := t.TempDir()
+	cfg := minimalCfg(t)
+
+	if err := os.MkdirAll(filepath.Join(root, "docs/pdf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "images/png"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tracker := src.NewTracker(root, cfg)
+	tracker.Poll() // seeds dests and mtimes
+	tracker.Poll() // nothing changed, nothing pending
+
+	// Drop a misplaced file in the destination folder; root mtime is untouched.
+	touch(t, filepath.Join(root, "docs/pdf", "x.png"))
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(root, old, old); err != nil {
+		t.Fatal(err)
+	}
+	tracker.Poll() // sees dest mtime change -> scan -> pending
+	tracker.Poll() // pending -> scan -> move
+
+	if !exists(filepath.Join(root, "images/png", "x.png")) {
+		t.Error("Poll should have noticed the change in docs/pdf and moved x.png")
+	}
+}

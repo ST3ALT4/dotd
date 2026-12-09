@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,49 +36,110 @@ type fileState struct {
 	modNano int64
 }
 
-// Tracker organises the top level of root according to cfg.
+// Tracker organises the top level of root, and the destination folders named
+// in the config, according to cfg.
 type Tracker struct {
 	root    string
 	cfg     *Config
 	pending map[string]fileState // files seen once, waiting to be stable
-	lastMod time.Time            // root dir mtime at the last scan
-}
-
-// Poll is called on every tick. It costs a single stat() call and only
-// runs a full Scan when the directory's mtime changed (a file was added,
-// removed or renamed) or when files are still waiting to become stable.
-func (t *Tracker) Poll() {
-	info, err := os.Stat(t.root)
-	if err != nil {
-		log.Printf("poll: %v", err)
-		return
-	}
-	// Read mtime *before* scanning: a change that lands mid-scan makes the
-	// next Poll see a different value and scan again.
-	mod := info.ModTime()
-	if mod == t.lastMod && len(t.pending) == 0 {
-		return
-	}
-	t.lastMod = mod
-	t.Scan()
+	mods    map[string]time.Time // mtimes of root and destination dirs at the last scan
+	dests   []string             // destination folders (relative to root) from the config
 }
 
 // NewTracker creates a Tracker that watches root and classifies files per cfg.
 func NewTracker(root string, cfg *Config) *Tracker {
-	return &Tracker{root: root, cfg: cfg, pending: make(map[string]fileState)}
+	return &Tracker{
+		root:    root,
+		cfg:     cfg,
+		pending: make(map[string]fileState),
+		mods:    make(map[string]time.Time),
+	}
 }
 
-// Scan looks at the top level of root once. A file is only moved when its
-// size and mtime are unchanged between two consecutive scans, so files that
-// are still being written are left alone.
-func (t *Tracker) Scan() {
-	entries, err := os.ReadDir(t.root)
+// Poll is called on every tick. It costs one stat() per watched directory
+// (the root plus each destination folder) and only runs a full Scan when one
+// of their mtimes changed (a file was added, removed or renamed) or when
+// files are still waiting to become stable.
+func (t *Tracker) Poll() {
+	rootInfo, err := os.Stat(t.root)
 	if err != nil {
-		log.Printf("scan: %v", err)
+		log.Printf("poll: %v", err)
 		return
 	}
+	// Read mtimes *before* scanning: a change that lands mid-scan makes the
+	// next Poll see a different value and scan again.
+	cur := make(map[string]time.Time, len(t.dests)+1)
+	cur[t.root] = rootInfo.ModTime()
+	for _, d := range t.dests {
+		p := filepath.Join(t.root, d)
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			cur[p] = info.ModTime()
+		}
+	}
+	if len(t.pending) == 0 && sameMods(cur, t.mods) {
+		return
+	}
+	t.mods = cur
+	t.Scan()
+}
 
-	seen := make(map[string]bool, len(entries))
+// sameMods reports whether two directory-mtime snapshots are identical.
+func sameMods(a, b map[string]time.Time) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || !v.Equal(w) {
+			return false
+		}
+	}
+	return true
+}
+
+// Scan looks at the top level of root and at each destination folder once.
+// A file is only moved when its size and mtime are unchanged between two
+// consecutive scans, so files that are still being written are left alone.
+// In the root any file with a rule is moved; inside a destination folder a
+// file is moved only if its extension now maps to a different folder.
+func (t *Tracker) Scan() {
+	t.addDests(t.cfg.Destinations())
+
+	seen := make(map[string]bool)
+	t.scanDir(t.root, "", seen)
+	for _, d := range t.dests {
+		t.scanDir(filepath.Join(t.root, d), d, seen)
+	}
+
+	// forget files that disappeared
+	for p := range t.pending {
+		if !seen[p] {
+			delete(t.pending, p)
+		}
+	}
+}
+
+// addDests merges ds into t.dests. Folders dropped from the config are kept
+// until restart, so files left in them are still moved to their new rule
+// folder after a config edit and reload.
+func (t *Tracker) addDests(ds []string) {
+	for _, d := range ds {
+		if !slices.Contains(t.dests, d) {
+			t.dests = append(t.dests, d)
+		}
+	}
+}
+
+// scanDir handles the direct children of dir. home is dir's path relative to
+// root when dir is a destination folder, or "" for the root itself; files
+// whose rule points at home are already in the right place and are skipped.
+func (t *Tracker) scanDir(dir, home string, seen map[string]bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if home == "" || !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("scan %s: %v", dir, err)
+		}
+		return
+	}
 
 	for _, e := range entries {
 		name := e.Name()
@@ -90,7 +152,7 @@ func (t *Tracker) Scan() {
 			continue
 		}
 		loc, ok := t.cfg.LocationFor(ext)
-		if !ok {
+		if !ok || (home != "" && loc == home) {
 			continue
 		}
 
@@ -99,7 +161,7 @@ func (t *Tracker) Scan() {
 			continue
 		}
 
-		path := filepath.Join(t.root, name)
+		path := filepath.Join(dir, name)
 		seen[path] = true
 		cur := fileState{size: info.Size(), modNano: info.ModTime().UnixNano()}
 
@@ -110,20 +172,13 @@ func (t *Tracker) Scan() {
 
 		dest, err := t.move(path, filepath.Join(t.root, loc))
 		if err != nil {
-			log.Printf("move %s: %v", name, err)
+			log.Printf("move %s: %v", path, err)
 			delete(t.pending, path) // retried on the next directory change
 			continue
 		}
-		log.Printf("moved %s -> %s", name, dest)
+		log.Printf("moved %s -> %s", path, dest)
 		delete(t.pending, path)
 		delete(seen, path)
-	}
-
-	// forget files that disappeared
-	for p := range t.pending {
-		if !seen[p] {
-			delete(t.pending, p)
-		}
 	}
 }
 

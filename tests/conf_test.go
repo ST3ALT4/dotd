@@ -92,3 +92,109 @@ func TestInitConfigCreatesDefault(t *testing.T) {
 		t.Errorf("LocationFor(.pdf) = (%q, %v), want (docs/pdf, true)", got, ok)
 	}
 }
+
+func TestDestinations(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "dotd.conf")
+	content := "# comment\n.pdf = docs/pdf\n.PDFX = docs/pdf\nbad line\n.png = images/png\n.bad = ../out\n"
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := src.NewConfigForPath(p).Destinations()
+	want := []string{"docs/pdf", "images/png"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("Destinations() = %v, want %v", got, want)
+	}
+	if d := src.NewConfigForPath(filepath.Join(t.TempDir(), "missing")).Destinations(); len(d) != 0 {
+		t.Errorf("missing file: got %v, want none", d)
+	}
+}
+
+func writeConf(t *testing.T, content string) *src.Config {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "dotd.conf")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return src.NewConfigForPath(p)
+}
+
+func TestNestedConfig(t *testing.T) {
+	cfg := writeConf(t, `# top comment
+docs:
+  pdf: .pdf          # inline comment
+  word: .DOC docx, [odt]
+
+images:
+  jpg: .jpg .jpeg
+work/invoices: .inv
+a:
+  b:
+    c:
+      deep: .deep
+`)
+	cases := map[string]string{
+		".pdf": "docs/pdf", ".doc": "docs/word", ".docx": "docs/word", ".odt": "docs/word",
+		".jpeg": "images/jpg", ".inv": "work/invoices", ".deep": "a/b/c/deep",
+	}
+	for ext, want := range cases {
+		if got, ok := cfg.LocationFor(ext); !ok || got != want {
+			t.Errorf("LocationFor(%q) = (%q, %v), want %q", ext, got, ok, want)
+		}
+	}
+	if _, ok := cfg.LocationFor(".comment"); ok {
+		t.Error("inline comment text must not become an extension")
+	}
+}
+
+func TestNestedConfigInvalidAndMixed(t *testing.T) {
+	cfg := writeConf(t, `.legacy = old/place
+bad:
+  ..:
+    x: .escaped
+  ok: .fine
+/abs:
+  y: .absolute
+leaf: .leaf
+  child: .orphan
+	tabbed: .tabbed
+.first = one
+first:
+  two: .first
+`)
+	for ext, want := range map[string]string{".legacy": "old/place", ".fine": "bad/ok", ".leaf": "leaf", ".first": "one"} {
+		if got, ok := cfg.LocationFor(ext); !ok || got != want {
+			t.Errorf("LocationFor(%q) = (%q, %v), want %q", ext, got, ok, want)
+		}
+	}
+	for _, ext := range []string{".escaped", ".absolute", ".orphan", ".tabbed"} {
+		if got, ok := cfg.LocationFor(ext); ok {
+			t.Errorf("LocationFor(%q) = %q, want no rule", ext, got)
+		}
+	}
+}
+
+func TestDefaultEntriesBackCompat(t *testing.T) {
+	got := map[string]string{}
+	for _, e := range src.DefaultEntries() {
+		got[e.Extension] = e.Location
+	}
+	for ext, want := range map[string]string{
+		".pdf": "docs/pdf", ".png": "images/png", ".jpg": "images/jpg", ".txt": "docs/text",
+		".md": "docs/markdown", ".xlsx": "docs/excel", ".pptx": "docs/presentations",
+		".html": "web/html", ".css": "web/css", ".js": "web/javascript",
+		".ipynb": "code/python", ".zip": "archives/zip", ".tar": "archives/tar",
+		".docx": "docs/word", ".mkv": "video/mkv", ".deb": "installers/linux",
+	} {
+		if got[ext] != want {
+			t.Errorf("default %s = %q, want %q", ext, got[ext], want)
+		}
+	}
+}
+
+func TestDestinationsNested(t *testing.T) {
+	cfg := writeConf(t, "a:\n  b: .x .y\n  c: .z\n.q = a/b\n")
+	got := cfg.Destinations()
+	if len(got) != 2 || got[0] != "a/b" || got[1] != "a/c" {
+		t.Errorf("Destinations() = %v, want [a/b a/c]", got)
+	}
+}
