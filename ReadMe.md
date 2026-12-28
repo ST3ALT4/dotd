@@ -2,6 +2,8 @@
 
 A small daemon that keeps your `~/Downloads` folder tidy. New files are moved into folders by type, so PDFs go to `docs/pdf`, images to `images/png`, and so on.
 
+![dotd sorting a messy Downloads folder into folders by type](docs/demo.gif)
+
 ## Install
 
 Requires Go and a Linux system with systemd.

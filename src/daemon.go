@@ -113,7 +113,6 @@ func (w *rotatingWriter) Close() error {
 // ── process lock (replaces pid file) ─────────────────────────────────────────
 
 // lockFilePath returns a per-user lock file in the system temp directory.
-// Keeping it in /tmp means nothing runtime-related is stored in ~/.config.
 func lockFilePath() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("dotd-%d.lock", os.Getuid()))
 }
