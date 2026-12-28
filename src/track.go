@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -31,6 +32,10 @@ func DownloadsDir() (string, error) {
 	return filepath.Join(home, "Downloads"), nil
 }
 
+// minFileAge is how long a file must have been unmodified before it is moved,
+// so slow writers that pause between writes are left alone.
+const minFileAge = 5 * time.Second
+
 type fileState struct {
 	size    int64
 	modNano int64
@@ -44,6 +49,14 @@ type Tracker struct {
 	pending map[string]fileState // files seen once, waiting to be stable
 	mods    map[string]time.Time // mtimes of root and destination dirs at the last scan
 	dests   []string             // destination folders (relative to root) from the config
+	minAge  time.Duration        // see minFileAge
+	locs    map[string]location  // extension -> rule lookup, valid for one Scan
+}
+
+// location is a cached LocationFor result.
+type location struct {
+	dir string
+	ok  bool
 }
 
 // NewTracker creates a Tracker that watches root and classifies files per cfg.
@@ -53,6 +66,8 @@ func NewTracker(root string, cfg *Config) *Tracker {
 		cfg:     cfg,
 		pending: make(map[string]fileState),
 		mods:    make(map[string]time.Time),
+		minAge:  minFileAge,
+		locs:    make(map[string]location),
 	}
 }
 
@@ -102,6 +117,7 @@ func sameMods(a, b map[string]time.Time) bool {
 // In the root any file with a rule is moved; inside a destination folder a
 // file is moved only if its extension now maps to a different folder.
 func (t *Tracker) Scan() {
+	clear(t.locs) // pick up config edits made since the last scan
 	t.addDests(t.cfg.Destinations())
 
 	seen := make(map[string]bool)
@@ -151,7 +167,7 @@ func (t *Tracker) scanDir(dir, home string, seen map[string]bool) {
 		if partialExts[ext] {
 			continue
 		}
-		loc, ok := t.cfg.LocationFor(ext)
+		loc, ok := t.locationFor(ext)
 		if !ok || (home != "" && loc == home) {
 			continue
 		}
@@ -169,6 +185,9 @@ func (t *Tracker) scanDir(dir, home string, seen map[string]bool) {
 			t.pending[path] = cur
 			continue // new or still changing: check again next scan
 		}
+		if age := time.Since(info.ModTime()); age >= 0 && age < t.minAge {
+			continue // stable but modified very recently: keep waiting
+		}
 
 		dest, err := t.move(path, filepath.Join(t.root, loc))
 		if err != nil {
@@ -182,16 +201,44 @@ func (t *Tracker) scanDir(dir, home string, seen map[string]bool) {
 	}
 }
 
-// move renames src into dir, adding " (1)", " (2)"... on name collisions.
+// locationFor is LocationFor memoised for the duration of one Scan, so the
+// config file is streamed once per extension instead of once per file.
+func (t *Tracker) locationFor(ext string) (string, bool) {
+	if l, ok := t.locs[ext]; ok {
+		return l.dir, l.ok
+	}
+	dir, ok := t.cfg.LocationFor(ext)
+	t.locs[ext] = location{dir, ok}
+	return dir, ok
+}
+
+// move moves src into dir, adding " (1)", " (2)"... on name collisions. It
+// never replaces an existing file: the file is hard-linked to its new name
+// (which fails if the name is taken, even by a file created after the name
+// was chosen) and the old name is then removed. Filesystems without hard
+// links fall back to a plain rename.
 func (t *Tracker) move(src, dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	dest := uniquePath(dir, filepath.Base(src))
-	if err := os.Rename(src, dest); err != nil {
-		return "", err
+	for {
+		dest := uniquePath(dir, filepath.Base(src))
+		err := os.Link(src, dest)
+		switch {
+		case err == nil:
+			if err := os.Remove(src); err != nil {
+				_ = os.Remove(dest) // leave exactly one copy, in the old place
+				return "", err
+			}
+			return dest, nil
+		case errors.Is(err, fs.ErrExist):
+			continue // lost a race for the name; pick the next one
+		case errors.Is(err, syscall.EXDEV):
+			return "", err
+		default:
+			return dest, os.Rename(src, dest)
+		}
 	}
-	return dest, nil
 }
 
 // uniquePath returns a path inside dir for a file named name that does not
@@ -208,10 +255,4 @@ func uniquePath(dir, name string) string {
 		}
 		dest = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
 	}
-}
-
-// UniquePath is the exported version of uniquePath for use in tests and
-// other packages that need collision-free file naming.
-func UniquePath(dir, name string) string {
-	return uniquePath(dir, name)
 }

@@ -51,7 +51,7 @@ The default tree covers `docs`, `images`, `audio`, `video`, `archives`, `install
 - Extensions can be separated by spaces or commas, with or without a leading dot, in any case.
 - `#` starts a comment. Indent with spaces, not tabs.
 - `docs/pdf: .pdf` also works as shorthand for a nested path.
-- Old-style lines like `.pdf = docs/pdf` still work, and can be mixed in.
+- The old `.pdf = docs/pdf` line format is no longer read. Rewrite those rules as `docs/pdf: .pdf`.
 - Paths must stay inside `~/Downloads` (no absolute paths, no `..`).
 - The first matching rule wins, so put overrides above the generic ones.
 
@@ -66,9 +66,10 @@ Existing config files are never rewritten. To adopt the newer defaults, rename `
 ## How it works
 
 - dotd checks the modified time of `~/Downloads` and of each destination folder in `dotd.conf`, and only scans when something changed.
-- A file is moved only after its size stops changing, so downloads in progress are left alone.
+- A file is moved only after its size has stopped changing and it has not been modified for 5 seconds, so downloads in progress are left alone.
 - Unfinished browser downloads (`.crdownload`, `.part`, `.tmp`) are ignored.
-- If a file with the same name already exists, the new one is renamed, like `report (1).pdf`.
+- If a file with the same name already exists, the new one is renamed, like `report (1).pdf`. An existing file is never overwritten.
+- If `dotd.conf` becomes unreadable, nothing is moved and the log says so once (and again when it recovers).
 - Files directly in `~/Downloads` are moved. Destination folders named in `dotd.conf` are also checked: a file whose extension maps to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
 - After editing rules, `dotd reload` rechecks everything, including folders you removed from the config.
 

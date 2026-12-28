@@ -1,5 +1,4 @@
-// Package tests — rotating log writer tests.
-package tests
+package src
 
 import (
 	"bytes"
@@ -8,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/ST3ALT4/dotd/src"
 )
 
 // ── rotatingWriter ────────────────────────────────────────────────────────────
@@ -18,7 +15,7 @@ func TestRotatingWriter_WritesData(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.log")
 
-	rw, err := src.NewRotatingWriter(path, 1024)
+	rw, err := newRotatingWriter(path, 1024)
 	if err != nil {
 		t.Fatalf("NewRotatingWriter: %v", err)
 	}
@@ -45,7 +42,7 @@ func TestRotatingWriter_RotatesWhenLimitExceeded(t *testing.T) {
 	path := filepath.Join(dir, "rot.log")
 
 	// maxSize = 10 bytes so the second write triggers rotation.
-	rw, err := src.NewRotatingWriter(path, 10)
+	rw, err := newRotatingWriter(path, 10)
 	if err != nil {
 		t.Fatalf("NewRotatingWriter: %v", err)
 	}
@@ -91,13 +88,13 @@ func TestRotatingWriter_OverwritesPreviousBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rw, err := src.NewRotatingWriter(path, 5)
+	rw, err := newRotatingWriter(path, 5)
 	if err != nil {
 		t.Fatalf("NewRotatingWriter: %v", err)
 	}
 	defer rw.Close()
 
-	rw.Write([]byte("12345"))  // fills limit
+	rw.Write([]byte("12345"))   // fills limit
 	rw.Write([]byte("fresh\n")) // triggers rotation
 	rw.Close()
 
@@ -111,7 +108,7 @@ func TestRotatingWriter_ConcurrentWrites(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "concurrent.log")
 
-	rw, err := src.NewRotatingWriter(path, 1<<20)
+	rw, err := newRotatingWriter(path, 1<<20)
 	if err != nil {
 		t.Fatalf("NewRotatingWriter: %v", err)
 	}
@@ -143,7 +140,7 @@ func TestRotatingWriter_SeedsExistingSize(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rw, err := src.NewRotatingWriter(path, 20) // maxSize == existing size
+	rw, err := newRotatingWriter(path, 20) // maxSize == existing size
 	if err != nil {
 		t.Fatalf("NewRotatingWriter: %v", err)
 	}

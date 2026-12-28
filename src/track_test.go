@@ -1,24 +1,28 @@
-// Package tests — tracker tests.
-// Every test uses an isolated temp directory so no real ~/Downloads is touched.
-package tests
+package src
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/ST3ALT4/dotd/src"
 )
 
 // minimalCfg builds a Config that maps .pdf → docs/pdf and .png → images/png.
-func minimalCfg(t *testing.T) *src.Config {
+func minimalCfg(t *testing.T) *Config {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "dotd.conf")
-	if err := os.WriteFile(p, []byte(".pdf = docs/pdf\n.png = images/png\n"), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte("docs/pdf: .pdf\nimages/png: .png\n"), 0o644); err != nil {
 		t.Fatalf("write minimalCfg: %v", err)
 	}
-	return src.NewConfigForPath(p)
+	return NewConfigForPath(p)
+}
+
+// newTestTracker is NewTracker with the minimum file age disabled, so tests
+// do not have to wait for freshly created files to age.
+func newTestTracker(root string, cfg *Config) *Tracker {
+	tr := NewTracker(root, cfg)
+	tr.minAge = 0
+	return tr
 }
 
 // touch creates an empty file at path, failing the test on error.
@@ -35,7 +39,7 @@ func touch(t *testing.T, path string) {
 // ── DownloadsDir ──────────────────────────────────────────────────────────────
 
 func TestDownloadsDir_ContainsDownloads(t *testing.T) {
-	dir, err := src.DownloadsDir()
+	dir, err := DownloadsDir()
 	if err != nil {
 		t.Fatalf("DownloadsDir: %v", err)
 	}
@@ -59,7 +63,7 @@ func TestScan_DoesNotMoveNewFile(t *testing.T) {
 
 	touch(t, filepath.Join(root, "report.pdf"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan() // first scan — file goes into pending
 
 	dest := filepath.Join(root, "docs/pdf", "report.pdf")
@@ -77,7 +81,7 @@ func TestScan_MovesStableFileOnSecondScan(t *testing.T) {
 
 	touch(t, filepath.Join(root, "photo.png"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan() // first scan → pending
 	tracker.Scan() // second scan → stable → moved
 
@@ -100,7 +104,7 @@ func TestScan_ChangingFileIsNotMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan() // first scan → pending with size=5
 
 	// Append more data so size changes between scans.
@@ -135,7 +139,7 @@ func TestScan_SkipsPartialExtensions(t *testing.T) {
 		touch(t, filepath.Join(root, name))
 	}
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -152,7 +156,7 @@ func TestScan_SkipsHiddenFiles(t *testing.T) {
 
 	touch(t, filepath.Join(root, ".hidden.pdf"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -168,7 +172,7 @@ func TestScan_SkipsUnknownExtensions(t *testing.T) {
 
 	touch(t, filepath.Join(root, "notes.xyz"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -187,7 +191,7 @@ func TestScan_SkipsSubdirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -208,7 +212,7 @@ func TestScan_RenamesOnCollision(t *testing.T) {
 
 	touch(t, filepath.Join(root, "doc.pdf"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -230,7 +234,7 @@ func TestScan_MultipleCollisionsIncrementSuffix(t *testing.T) {
 
 	touch(t, filepath.Join(root, "doc.pdf"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -248,7 +252,7 @@ func TestPoll_SkipsWhenMtimeUnchangedAndNoPending(t *testing.T) {
 	root := t.TempDir()
 	cfg := minimalCfg(t)
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Poll() // seeds lastMod with current mtime
 
 	// Drop a file in AFTER seeding, but fake-out by not changing root mtime.
@@ -269,7 +273,7 @@ func TestScan_MovesMisplacedFileInDestFolder(t *testing.T) {
 
 	touch(t, filepath.Join(root, "docs/pdf", "x.png"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -287,7 +291,7 @@ func TestScan_LeavesCorrectlyPlacedFile(t *testing.T) {
 
 	touch(t, filepath.Join(root, "docs/pdf", "ok.pdf"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -302,7 +306,7 @@ func TestScan_LeavesNonDestSubfolderAlone(t *testing.T) {
 
 	touch(t, filepath.Join(root, "project", "logo.png"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -317,7 +321,7 @@ func TestScan_LeavesNoRuleFileInDestFolder(t *testing.T) {
 
 	touch(t, filepath.Join(root, "docs/pdf", "notes.xyz"))
 
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 
@@ -329,13 +333,13 @@ func TestScan_LeavesNoRuleFileInDestFolder(t *testing.T) {
 func TestScan_ReloadMovesFilesAfterRuleEdit(t *testing.T) {
 	root := t.TempDir()
 	p := filepath.Join(t.TempDir(), "dotd.conf")
-	if err := os.WriteFile(p, []byte(".pdf = docs/pdf\n"), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte("docs/pdf: .pdf\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := src.NewConfigForPath(p)
+	cfg := NewConfigForPath(p)
 
 	touch(t, filepath.Join(root, "docs/pdf", "a.pdf"))
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 	if !exists(filepath.Join(root, "docs/pdf", "a.pdf")) {
@@ -343,7 +347,7 @@ func TestScan_ReloadMovesFilesAfterRuleEdit(t *testing.T) {
 	}
 
 	// Rule edit: pdfs now belong in papers/.
-	if err := os.WriteFile(p, []byte(".pdf = papers\n"), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte("papers: .pdf\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	tracker.Scan() // what `dotd reload` triggers
@@ -364,7 +368,7 @@ func TestPoll_DetectsChangeInDestFolder(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "images/png"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tracker := src.NewTracker(root, cfg)
+	tracker := newTestTracker(root, cfg)
 	tracker.Poll() // seeds dests and mtimes
 	tracker.Poll() // nothing changed, nothing pending
 
@@ -379,5 +383,53 @@ func TestPoll_DetectsChangeInDestFolder(t *testing.T) {
 
 	if !exists(filepath.Join(root, "images/png", "x.png")) {
 		t.Error("Poll should have noticed the change in docs/pdf and moved x.png")
+	}
+}
+
+func TestScan_WaitsForMinAge(t *testing.T) {
+	root := t.TempDir()
+	cfg := minimalCfg(t)
+	touch(t, filepath.Join(root, "new.pdf"))
+
+	tracker := NewTracker(root, cfg) // default minimum age
+	tracker.Scan()
+	tracker.Scan() // stable, but modified moments ago
+	if _, err := os.Stat(filepath.Join(root, "new.pdf")); err != nil {
+		t.Fatal("file younger than minAge was moved")
+	}
+
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(filepath.Join(root, "new.pdf"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	tracker.Scan() // mtime changed: pending again
+	tracker.Scan()
+	if _, err := os.Stat(filepath.Join(root, "docs/pdf", "new.pdf")); err != nil {
+		t.Fatalf("aged file was not moved: %v", err)
+	}
+}
+
+func TestMove_NeverReplacesExistingFile(t *testing.T) {
+	root := t.TempDir()
+	tracker := newTestTracker(root, minimalCfg(t))
+	dir := filepath.Join(root, "docs/pdf")
+	touch(t, filepath.Join(dir, "a.pdf"))
+	if err := os.WriteFile(filepath.Join(dir, "a.pdf"), []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "a.pdf"))
+
+	dest, err := tracker.move(filepath.Join(root, "a.pdf"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(dest) != "a (1).pdf" {
+		t.Errorf("dest = %s, want a (1).pdf", dest)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.pdf")); string(b) != "original" {
+		t.Error("existing file was overwritten")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a.pdf")); err == nil {
+		t.Error("source should be gone after the move")
 	}
 }

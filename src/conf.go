@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +17,9 @@ const (
 	configFileName = "dotd.conf"
 )
 
-// FileConfig maps a file extension to the folder (relative to the root)
+// fileConfig maps a file extension to the folder (relative to the root)
 // where files with that extension should be placed.
-type FileConfig struct {
+type fileConfig struct {
 	Extension string
 	Location  string
 }
@@ -26,7 +27,8 @@ type FileConfig struct {
 // Config holds the path to dotd.conf and evaluates rules lazily from disk
 // so idle memory usage stays minimal.
 type Config struct {
-	path string
+	path   string
+	broken bool // last read failed; used to log only on state changes
 }
 
 // NewConfigForPath returns a Config backed by the given file path.
@@ -35,14 +37,14 @@ func NewConfigForPath(path string) *Config {
 }
 
 // defaultConf is the config written on first run. It is the single source of
-// truth for the default rules: DefaultEntries parses it with the same parser
+// truth for the default rules: defaultEntries parses it with the same parser
 // the daemon uses on the user's file.
 const defaultConf = `# dotd configuration.
 #
 # Nested folders: a key with no value is a folder, a key followed by a list of
 # extensions is a leaf. Files with those extensions go to the folder formed by
 # the keys above them, e.g. images/jpg. Use spaces (not tabs) to indent.
-# A line like ".pdf = docs/pdf" also works. The first matching rule wins.
+# The first matching rule wins.
 docs:
   pdf: .pdf
   word: .doc .docx .odt .rtf
@@ -85,12 +87,12 @@ code:
   python: .ipynb
 `
 
-// DefaultEntries returns the built-in extension-to-folder rules, parsed from
+// defaultEntries returns the built-in extension-to-folder rules, parsed from
 // the default config text.
-func DefaultEntries() []FileConfig {
-	var out []FileConfig
+func defaultEntries() []fileConfig {
+	var out []fileConfig
 	_ = walkReader(strings.NewReader(defaultConf), func(ext, loc string) bool {
-		out = append(out, FileConfig{Extension: ext, Location: loc})
+		out = append(out, fileConfig{Extension: ext, Location: loc})
 		return true
 	})
 	return out
@@ -137,23 +139,6 @@ func normalizeExt(ext string) string {
 	return ext
 }
 
-// parseLine parses a legacy "ext = location" line.
-func parseLine(line string) (string, string, error) {
-	extRaw, locRaw, ok := strings.Cut(line, "=")
-	if !ok {
-		return "", "", fmt.Errorf("expected 'extension = location', got %q", line)
-	}
-	ext := normalizeExt(extRaw)
-	if ext == "" {
-		return "", "", errors.New("empty extension")
-	}
-	loc, err := validateLocation(locRaw)
-	if err != nil {
-		return "", "", fmt.Errorf("extension %q: %w", ext, err)
-	}
-	return ext, loc, nil
-}
-
 // stripComment removes a "#" comment: a "#" at the start of the line or
 // preceded by a space.
 func stripComment(s string) string {
@@ -173,8 +158,7 @@ type frame struct {
 }
 
 // walkReader streams config text and calls fn for every (extension, folder)
-// rule in file order until fn returns false. It understands the nested
-// format and legacy "ext = folder" lines. Memory use is O(nesting depth).
+// rule in file order until fn returns false. Memory use is O(nesting depth).
 func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
 	var stack []frame
 	sc := bufio.NewScanner(r)
@@ -187,14 +171,6 @@ func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
 		indent := len(raw) - len(strings.TrimLeft(raw, " "))
 		if strings.HasPrefix(raw[indent:], "\t") {
 			continue // tabs are not allowed for indentation
-		}
-
-		// Legacy flat rule.
-		if strings.Contains(line, "=") {
-			if ext, loc, err := parseLine(line); err == nil && !fn(ext, loc) {
-				return nil
-			}
-			continue
 		}
 
 		key, val, ok := strings.Cut(line, ":")
@@ -247,8 +223,21 @@ func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
 	return sc.Err()
 }
 
-// walkConf streams the config file at c.path through walkReader.
+// walkConf streams the config file at c.path through walkReader. A read
+// failure is logged when it starts and again when it recovers, not on every
+// call, so a broken config cannot flood the log.
 func (c *Config) walkConf(fn func(ext, loc string) bool) error {
+	err := c.walk(fn)
+	if err != nil && !c.broken {
+		log.Printf("config %s: %v (no files will be moved until it is readable)", c.path, err)
+	} else if err == nil && c.broken {
+		log.Printf("config %s: readable again", c.path)
+	}
+	c.broken = err != nil
+	return err
+}
+
+func (c *Config) walk(fn func(ext, loc string) bool) error {
 	f, err := os.Open(c.path)
 	if err != nil {
 		return err

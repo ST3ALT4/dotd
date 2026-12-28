@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,16 +46,6 @@ func newRotatingWriter(path string, maxSize int64) (*rotatingWriter, error) {
 		return nil, err
 	}
 	return &rotatingWriter{path: path, maxSize: maxSize, file: f, size: sz}, nil
-}
-
-// NewRotatingWriter is the exported constructor for rotatingWriter.
-// It returns an io.WriteCloser so callers (including tests) are not coupled
-// to the concrete type.
-func NewRotatingWriter(path string, maxSize int64) (interface {
-	io.Writer
-	io.Closer
-}, error) {
-	return newRotatingWriter(path, maxSize)
 }
 
 // openAppend opens path in append mode (creating it if absent) and returns
@@ -110,19 +101,30 @@ func (w *rotatingWriter) Close() error {
 	return w.file.Close()
 }
 
-// ── process lock (replaces pid file) ─────────────────────────────────────────
+// ── process lock ─────────────────────────────────────────────────────────────
 
-// lockFilePath returns a per-user lock file in the system temp directory.
+// lockFilePath returns the per-user lock file. It lives in the user's private
+// runtime directory (/run/user/<uid>) when there is one, because the shared
+// temp directory lets another user pre-create the name and block the daemon.
 func lockFilePath() string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("dotd-%d.lock", os.Getuid()))
+	name := fmt.Sprintf("dotd-%d.lock", os.Getuid())
+	if dir := fmt.Sprintf("/run/user/%d", os.Getuid()); isDir(dir) {
+		return filepath.Join(dir, name)
+	}
+	return filepath.Join(os.TempDir(), name)
 }
 
-// acquireLock opens (or creates) the lock file and takes an exclusive,
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+// acquireLock opens (or creates) the lock file at path and takes an exclusive,
 // non-blocking flock on it. The caller must keep the returned *os.File open
 // for the lifetime of the process — closing it releases the lock automatically.
 // Returns an error immediately if another process already holds the lock.
-func acquireLock() (*os.File, error) {
-	f, err := os.OpenFile(lockFilePath(), os.O_CREATE|os.O_RDWR, 0o600)
+func acquireLock(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening lock file: %w", err)
 	}
@@ -133,17 +135,16 @@ func acquireLock() (*os.File, error) {
 		}
 		return nil, fmt.Errorf("acquiring lock: %w", err)
 	}
-	// Write our PID into the lock file so Stop / Status can signal us without
-	// a separate pid file.
+	// Write our PID into the lock file so Stop / Status can signal us.
 	_ = f.Truncate(0)
 	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
 	return f, nil
 }
 
-// runningPID returns the PID stored in the lock file when another process is
+// runningPID returns the PID stored in the lock file at path when another process is
 // actively holding the flock.  Returns (0, false) when no daemon is running.
-func runningPID() (int, bool) {
-	f, err := os.OpenFile(lockFilePath(), os.O_RDWR, 0o600)
+func runningPID(path string) (int, bool) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
 		return 0, false // lock file absent → nothing running
 	}
@@ -197,8 +198,8 @@ func underSystemd() bool {
 func Run() error {
 	// Acquire a flock-based lock. This prevents a second dotd from running
 	// regardless of how it was started. The lock is released when the file
-	// descriptor is closed on exit — no stale pid file to clean up.
-	lock, err := acquireLock()
+	// descriptor is closed on exit, so there is nothing stale to clean up.
+	lock, err := acquireLock(lockFilePath())
 	if err != nil {
 		return err
 	}
@@ -272,7 +273,7 @@ func Start() error {
 	if systemdActive() {
 		return errors.New("already running under systemd (see: dotd status)")
 	}
-	if pid, ok := runningPID(); ok {
+	if pid, ok := runningPID(lockFilePath()); ok {
 		return fmt.Errorf("already running (pid %d)", pid)
 	}
 
@@ -290,6 +291,12 @@ func Start() error {
 	defer devNull.Close()
 
 	cmd := exec.Command(exe, "run")
+	// The child must not think it runs under systemd just because this shell
+	// inherited JOURNAL_STREAM: it would skip its log file and, with stderr
+	// discarded below, log nowhere.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "JOURNAL_STREAM=")
+	})
 	cmd.Stdout = devNull
 	cmd.Stderr = devNull
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // survive terminal close
@@ -298,14 +305,15 @@ func Start() error {
 	}
 	_ = cmd.Process.Release()
 
-	// Give the child a moment to acquire the lock and write its PID.
-	time.Sleep(500 * time.Millisecond)
-	if pid, ok := runningPID(); ok {
-		lp, _ := logPath()
-		fmt.Printf("dotd started (pid %d), log: %s\n", pid, lp)
-		return nil
-	}
+	// Wait for the child to acquire the lock and write its PID.
 	lp, _ := logPath()
+	for i := 0; i < 60; i++ {
+		if pid, ok := runningPID(lockFilePath()); ok {
+			fmt.Printf("dotd started (pid %d), log: %s\n", pid, lp)
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	return fmt.Errorf("daemon exited immediately, check %s", lp)
 }
 
@@ -320,7 +328,7 @@ func Stop() error {
 		return nil
 	}
 
-	pid, ok := runningPID()
+	pid, ok := runningPID(lockFilePath())
 	if !ok {
 		fmt.Println("dotd is not running")
 		return nil
@@ -341,7 +349,7 @@ func Stop() error {
 // Reload signals the running daemon (via SIGHUP) to rescan ~/Downloads
 // against dotd.conf.
 func Reload() error {
-	pid, ok := runningPID()
+	pid, ok := runningPID(lockFilePath())
 	if !ok {
 		return errors.New("dotd is not running")
 	}
@@ -354,7 +362,7 @@ func Reload() error {
 
 // Status prints whether the daemon is running and whether it starts on boot.
 func Status() {
-	if pid, ok := runningPID(); ok {
+	if pid, ok := runningPID(lockFilePath()); ok {
 		fmt.Printf("running (pid %d)\n", pid)
 	} else {
 		fmt.Println("not running")

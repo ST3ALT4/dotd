@@ -1,17 +1,14 @@
-// Package tests — uniquePath (collision-free naming) tests.
-package tests
+package src
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/ST3ALT4/dotd/src"
 )
 
 func TestUniquePath_NoCollision(t *testing.T) {
 	dir := t.TempDir()
-	got := src.UniquePath(dir, "file.txt")
+	got := uniquePath(dir, "file.txt")
 	want := filepath.Join(dir, "file.txt")
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -22,7 +19,7 @@ func TestUniquePath_SingleCollision(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, filepath.Join(dir, "file.txt"))
 
-	got := src.UniquePath(dir, "file.txt")
+	got := uniquePath(dir, "file.txt")
 	want := filepath.Join(dir, "file (1).txt")
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -35,7 +32,7 @@ func TestUniquePath_MultipleCollisions(t *testing.T) {
 	touch(t, filepath.Join(dir, "file (1).txt"))
 	touch(t, filepath.Join(dir, "file (2).txt"))
 
-	got := src.UniquePath(dir, "file.txt")
+	got := uniquePath(dir, "file.txt")
 	want := filepath.Join(dir, "file (3).txt")
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -47,7 +44,7 @@ func TestUniquePath_PreservesExtension(t *testing.T) {
 	touch(t, filepath.Join(dir, "archive.tar.gz"))
 
 	// filepath.Ext only strips the last extension (.gz), so base = "archive.tar".
-	got := src.UniquePath(dir, "archive.tar.gz")
+	got := uniquePath(dir, "archive.tar.gz")
 	want := filepath.Join(dir, "archive.tar (1).gz")
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -58,7 +55,7 @@ func TestUniquePath_NoExtensionFile(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, filepath.Join(dir, "README"))
 
-	got := src.UniquePath(dir, "README")
+	got := uniquePath(dir, "README")
 	want := filepath.Join(dir, "README (1)")
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -77,7 +74,7 @@ func TestUniquePath_SymlinkCountsAsOccupied(t *testing.T) {
 		t.Skipf("symlinks not supported: %v", err)
 	}
 
-	got := src.UniquePath(dir, "link.pdf")
+	got := uniquePath(dir, "link.pdf")
 	want := filepath.Join(dir, "link (1).pdf")
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
