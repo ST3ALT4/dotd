@@ -16,10 +16,9 @@ import (
 )
 
 const (
-	appDirName        = "dotd"
-	configFileName    = "dotd.yaml"
-	oldConfigFileName = "dotd.conf"
-	optionsKey        = ".dotd"
+	appDirName     = "dotd"
+	configFileName = "dotd.yaml"
+	optionsKey     = ".dotd"
 )
 
 type Rule struct {
@@ -465,13 +464,5 @@ func InitConfig() (*Config, error) {
 		return nil, err
 	}
 	fmt.Println("Created default config at", file)
-	if old := filepath.Join(dir, oldConfigFileName); fileExists(old) {
-		log.Printf("%s is no longer read, using default rules; to keep your rules run: mv %s %s", old, old, file)
-	}
 	return &Config{path: file}, nil
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }

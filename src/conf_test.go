@@ -201,7 +201,7 @@ func TestInitConfigCreatesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InitConfig: %v", err)
 	}
-	if !fileExists(filepath.Join(home, ".config", "dotd", "dotd.yaml")) {
+	if !exists(filepath.Join(home, ".config", "dotd", "dotd.yaml")) {
 		t.Fatal("dotd.yaml was not created")
 	}
 	rules, err := cfg.Load(testRoot)
@@ -211,24 +211,6 @@ func TestInitConfigCreatesDefault(t *testing.T) {
 	checkLocations(t, rules.Folders, map[string]string{".pdf": "docs/pdf"})
 	if buf.Len() != 0 {
 		t.Errorf("unexpected log output: %s", buf.String())
-	}
-}
-
-func TestInitConfigWarnsAboutOldFile(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	touch(t, filepath.Join(home, ".config", "dotd", "dotd.conf"))
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
-
-	for range 2 {
-		if _, err := InitConfig(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := strings.Count(buf.String(), "no longer read"); n != 1 {
-		t.Errorf("warned %d times, want 1:\n%s", n, buf.String())
 	}
 }
 
