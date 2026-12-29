@@ -1,12 +1,18 @@
 # dotd
 
-A small daemon that keeps your `~/Downloads` folder tidy. New files are moved into folders by type, so PDFs go to `docs/pdf`, images to `images/png`, and so on. Rules can also match file names and send files to folders outside `~/Downloads`.
+A small Linux daemon that keeps your `~/Downloads` folder tidy. It moves each new file to the folder you chose for its type or name: PDFs to `docs/pdf`, screenshots to `~/Pictures/screenshots`, and so on.
 
 ![dotd sorting a messy Downloads folder into folders by type](docs/demo.gif)
 
+- Sorts by extension or by file name (`*invoice*.pdf`)
+- Moves files inside `~/Downloads`, elsewhere in your home folder, or to another drive
+- Never overwrites a file, and lets you choose how duplicates are named
+- Leaves unfinished downloads alone
+- Uses one YAML config file
+
 ## Install
 
-Requires Go and a Linux system with systemd.
+You need Linux and Go 1.27 or newer. Starting on boot also needs systemd.
 
 ```bash
 git clone https://github.com/ST3ALT4/dotd.git
@@ -16,116 +22,193 @@ go build -o ~/.local/bin/dotd .
 
 Make sure `~/.local/bin` is in your `PATH`.
 
-## Usage
+## Quick start
+
+dotd starts sorting as soon as it runs. To try it until the next reboot:
 
 ```bash
-dotd start       # start in the background
-dotd stop        # stop it
-dotd reload      # rescan ~/Downloads against dotd.yaml
-dotd status      # is it running? does it start on boot?
-dotd install     # start on boot and start now
-dotd uninstall   # remove start on boot
-dotd run         # run in the foreground
+dotd start
 ```
 
-To have it start automatically when your system boots, run `dotd install` once.
+To start it now and on every boot:
+
+```bash
+dotd install
+```
+
+The first run creates `~/.config/dotd/dotd.yaml` with rules for common file types. To review the rules before anything is moved, create that file yourself first.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `dotd start` | start in the background |
+| `dotd stop` | stop it (if installed, it starts again on the next boot) |
+| `dotd reload` | check the config, then rescan `~/Downloads` |
+| `dotd status` | show whether it is running and whether it starts on boot |
+| `dotd install` | start on boot, and start now |
+| `dotd uninstall` | stop the service and remove start on boot |
+| `dotd run` | run in the foreground (used by systemd) |
 
 ## Configuration
 
-On first run, dotd creates `~/.config/dotd/dotd.yaml` with a categorized set of defaults. It is a YAML file: keys are nested folders, and the innermost key lists the extensions or file names that go there.
-
-```yaml
-docs:
-  pdf: .pdf
-  word: .doc .docx .odt .rtf
-  excel: .xls .xlsx .ods .csv
-images:
-  png: .png
-  jpg: .jpg .jpeg
-video:
-  mkv: .mkv
-```
-
-The default tree covers `docs`, `images`, `audio`, `video`, `archives`, `installers`, `web` and `code`. Open the file to see every extension.
-
-- Extensions can be separated by spaces or commas, or written as a YAML list (`word: [.doc, .docx]`). The leading dot is optional and case does not matter.
-- `docs/pdf: .pdf` also works as shorthand for a nested path.
-- A folder can appear only once at each level, and `..` is not allowed.
-- The first matching rule wins, but name patterns always win over extensions.
-
-### Matching by name and moving outside Downloads
-
-```yaml
-~/Documents/invoices: ["*invoice*.pdf", "*receipt*"]
-~/Pictures/screenshots: ["Screenshot*"]
-/mnt/usb/movies: .mkv
-docs:
-  pdf: .pdf
-```
-
-- `*` matches any text, `?` matches one character and `[0-9]` matches one character from a set. Case does not matter.
-- Write patterns as a quoted list. YAML does not accept an unquoted `*` at the start.
-- A pattern must match the whole name. Prefer `"report*.pdf"` over `"report?.pdf"` so that copies like `report1 (1).pdf` match too.
-- Folders starting with `~/` or `/` are outside `~/Downloads`. All others are inside it.
-- Outside folders only receive files: dotd never scans them or moves anything out of them, so changing a rule does not re-sort files already there.
-- Outside your home folder, the parent folder must already exist. This stops dotd from writing to your main disk when a drive is unplugged.
-
-### Naming duplicates
-
-When a file with the same name already exists, the incoming file is renamed and the existing one is left alone. Set the new name for each file type under the reserved `.dotd` key:
+Edit `~/.config/dotd/dotd.yaml`, then run `dotd reload`. A complete example:
 
 ```yaml
 .dotd:
   duplicate_name:
-    default: "{name} ({n}){ext}"           # report (1).txt
-    .pdf: "{name}_{n}{ext}"                # report_1.pdf
-    .jpg .png: "{name}-{date}-{n}{ext}"    # cat-2026-12-29-1.jpg
-    "*invoice*": "{name}-copy{n}{ext}"     # invoice-copy1.pdf
+    default: "{name} ({n}){ext}"
+    .pdf: "{name}_{n}{ext}"
+
+~/Documents/invoices: ["*invoice*.pdf", "*receipt*"]
+~/Pictures/screenshots: ["Screenshot*"]
+
+docs:
+  pdf: .pdf
+  word: .doc .docx .odt
+images:
+  jpg: .jpg .jpeg
+  png: .png
 ```
 
-- `{name}` is the original name, `{n}` counts up from 1, `{date}` is the day of the move and `{ext}` is the extension with its dot.
-- Every template needs `{n}` and must end with `{ext}`.
-- Name patterns win over extensions, and types that are not listed use `default`. The whole section is optional.
-- For a real folder called `.dotd` at the top level, write `./.dotd`.
+`.dotd` holds dotd's own options. Every other key is a folder.
 
-Edit the file to add your own, then run `dotd reload` to rescan `~/Downloads` immediately (new changes are also picked up automatically):
+### Folders
 
-```bash
-dotd reload
+| You write | Files go to |
+|---|---|
+| `docs:` with `pdf: .pdf` below it | `~/Downloads/docs/pdf` |
+| `docs/pdf: .pdf` | `~/Downloads/docs/pdf` |
+| `~/Documents/pdf: .pdf` | `Documents/pdf` in your home folder |
+| `/mnt/usb/movies: .mkv` | `/mnt/usb/movies` |
+
+- A key can appear only once at each level, and `..` is not allowed.
+- **Folders outside `~/Downloads` only receive files.** dotd never scans them or moves anything out of them, so changing a rule does not re-sort files that are already there.
+- Outside your home folder, the parent folder must already exist: `/mnt/usb/movies` needs `/mnt/usb`. This helps to avoid filling your main disk when a drive is not mounted.
+
+### Extensions
+
+These all mean the same:
+
+```yaml
+word: .doc .docx
 ```
 
-If the file has a mistake, no files are moved until it is fixed. `dotd reload` prints the error with its line number, and it is also written to the log.
+```yaml
+word: [.doc, .docx]
+```
 
-**Upgrading from `dotd.conf`:** that file is no longer read. Rename it before starting the new version:
+```yaml
+word:
+  - .doc
+  - .docx
+```
+
+The leading dot is optional and case does not matter. Only the last part of a name counts as its extension, so match `.tar.gz` files with the pattern `"*.tar.gz"`.
+
+### Name patterns
+
+| Pattern | Matches |
+|---|---|
+| `"*invoice*"` | any name containing "invoice" |
+| `"Screenshot*"` | names starting with "Screenshot" |
+| `"scan-????.pdf"` | `scan-` plus exactly four characters |
+| `"[0-9]*.pdf"` | PDFs whose name starts with a digit |
+
+- A pattern must match the whole file name, including the extension. Case does not matter.
+- It needs at least one `*` or `?`.
+- Write patterns as a quoted list. In YAML, an unquoted `*` at the start has a different meaning.
+
+### Which rule wins
+
+Name patterns win over extensions, wherever they are in the file. Within each group, the first matching rule wins.
+
+### Duplicate names
+
+When the name is already taken, the incoming file gets a new name and the existing file is left alone. `duplicate_name` sets the new name for each file type:
+
+```yaml
+.dotd:
+  duplicate_name:
+    default: "{name} ({n}){ext}"
+    .pdf: "{name}_{n}{ext}"
+    .jpg .png: "{name}-{date}-{n}{ext}"
+    "*invoice*": "{name}-copy{n}{ext}"
+```
+
+| Existing file | The next one becomes |
+|---|---|
+| `notes.txt` | `notes (1).txt` |
+| `report.pdf` | `report_1.pdf` |
+| `cat.jpg` | `cat-2026-12-29-1.jpg` |
+| `invoice.pdf` | `invoice-copy1.pdf` |
+
+| Placeholder | Value |
+|---|---|
+| `{name}` | the original name without its extension |
+| `{n}` | a counter starting at 1 (required) |
+| `{date}` | the day the file is moved |
+| `{ext}` | the extension with its dot (required, at the end) |
+
+Types you don't list use `default`. Without this section, dotd uses `{name} ({n}){ext}` for everything.
+
+For a real folder called `.dotd` directly in `~/Downloads`, write `./.dotd`.
+
+### Mistakes in the config
+
+If the config has an error, dotd moves nothing until it is fixed. `dotd reload` shows what is wrong and usually the line:
+
+```
+error: config error: /home/you/.config/dotd/dotd.yaml: line 3: duplicate key "pdf"
+```
+
+## Upgrading from dotd.conf
+
+Older versions used `~/.config/dotd/dotd.conf`, which is no longer read. Rename it before you start the new version, otherwise the default rules are used:
 
 ```bash
 mv ~/.config/dotd/dotd.conf ~/.config/dotd/dotd.yaml
 ```
 
-Most files work unchanged, but lines that used to be skipped silently (such as duplicate keys or invalid paths) are now errors.
+Most files work unchanged. Lines that used to be skipped silently, such as invalid folders, are now errors. The much older `.pdf = docs/pdf` format must be rewritten as `docs/pdf: .pdf`.
 
-Existing config files are never rewritten. To adopt the newer defaults, rename `~/.config/dotd/dotd.yaml` and restart dotd.
+dotd never changes an existing config. To get the current defaults, rename your `dotd.yaml` and restart dotd.
 
 ## How it works
 
-- dotd checks the modified time of `~/Downloads` and of each destination folder inside it, and only scans when something changed.
-- A file is moved only after its size has stopped changing and it has not been modified for 5 seconds, so downloads in progress are left alone.
-- Unfinished browser downloads (`.crdownload`, `.part`, `.tmp`) are ignored.
-- If a file with the same name already exists, the new one is renamed, by default to `report (1).pdf`. An existing file is never overwritten.
-- Moving to another drive copies the file first and deletes the original only once the copy is complete.
-- If `dotd.yaml` is unreadable or invalid, nothing is moved and the log says so once (and again when it is fixed).
-- Files directly in `~/Downloads` are moved. Destination folders inside `~/Downloads` are also checked: a file whose rule points to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
-- After editing rules, `dotd reload` rechecks everything, including folders you removed from the config.
+- Every 2 seconds dotd checks whether `~/Downloads`, or a destination folder inside it, has changed. It only scans when something has.
+- A file is moved once it is unchanged between two scans and at least 5 seconds old.
+- Hidden files, links and unfinished downloads (`.crdownload`, `.part`, `.download`, `.opdownload`, `.partial`, `.tmp`) are never moved.
+- Destination folders inside `~/Downloads` are sorted too: a `.png` in `docs/pdf` moves to its own folder. Other subfolders are not touched.
+- When moving to another drive, the original is deleted only after the copy is complete.
 
-## Logs
+## Troubleshooting
 
-- Started with `dotd install`: `journalctl --user -u dotd`
-- Started with `dotd start`: `~/.config/dotd/dotd.log`
+Check the log first. It lists every move and every error.
+
+| Started with | Log |
+|---|---|
+| `dotd install` | `journalctl --user -u dotd` |
+| `dotd start` | `~/.config/dotd/dotd.log` |
+
+- **A file is not moved:** run `dotd reload` to check the config, and make sure a rule matches the file.
+- **A move failed**, for example because a drive was missing: fix the cause, then run `dotd reload`.
+- **It only starts after you log in:** run `sudo loginctl enable-linger $USER`.
 
 ## Uninstall
 
 ```bash
+dotd stop
 dotd uninstall
 rm ~/.local/bin/dotd
 rm -r ~/.config/dotd
+```
+
+Files that were already sorted stay where they are.
+
+## Development
+
+```bash
+go vet ./...
+go test -race ./...
 ```
