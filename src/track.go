@@ -86,7 +86,9 @@ func (t *Tracker) Scan() {
 	seen := make(map[string]bool)
 	t.scanDir(parsed, t.root, seen)
 	for _, d := range t.dests {
-		t.scanDir(parsed, d, seen)
+		if resolvesInside(d, t.root) {
+			t.scanDir(parsed, d, seen)
+		}
 	}
 
 	for p := range t.pending {
@@ -107,6 +109,12 @@ func (t *Tracker) rememberDests(ds []string) {
 func isWithin(path, parent string) bool {
 	rel, err := filepath.Rel(parent, path)
 	return err == nil && filepath.IsLocal(rel)
+}
+
+func resolvesInside(path, parent string) bool {
+	realPath, pathErr := filepath.EvalSymlinks(path)
+	realParent, parentErr := filepath.EvalSymlinks(parent)
+	return pathErr == nil && parentErr == nil && isWithin(realPath, realParent)
 }
 
 func sameDir(a, b string) bool {

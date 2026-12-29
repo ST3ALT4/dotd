@@ -626,3 +626,37 @@ all: .pdf .png
 		}
 	}
 }
+
+func TestScan_NeverMovesFilesOutOfLinkedFolder(t *testing.T) {
+	root, documents := t.TempDir(), t.TempDir()
+	personal := filepath.Join(documents, "photo.png")
+	touch(t, personal)
+	if err := os.Symlink(documents, filepath.Join(root, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "a.pdf"))
+	tracker := trackerWithConf(t, root, "docs: .pdf\nimages: .png\n")
+	for range 4 {
+		tracker.Scan()
+	}
+	if !exists(personal) {
+		t.Error("a personal file was moved out of a linked folder")
+	}
+	if !exists(filepath.Join(documents, "a.pdf")) {
+		t.Error("a linked folder should still receive files")
+	}
+}
+
+func TestScan_SortsDestFoldersWhenDownloadsIsALink(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Downloads")
+	if err := os.Symlink(t.TempDir(), root); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "docs/pdf", "x.png"))
+	tracker := newTestTracker(root, minimalCfg(t))
+	tracker.Scan()
+	tracker.Scan()
+	if !exists(filepath.Join(root, "images/png", "x.png")) {
+		t.Error("x.png should have moved to images/png")
+	}
+}
