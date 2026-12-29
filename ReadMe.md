@@ -182,6 +182,7 @@ dotd never changes an existing config. To get the current defaults, rename your 
 - Hidden files, links and unfinished downloads (`.crdownload`, `.part`, `.download`, `.opdownload`, `.partial`, `.tmp`) are never moved.
 - Destination folders inside `~/Downloads` are sorted too: a `.png` in `docs/pdf` moves to its own folder. Other subfolders are not touched.
 - When moving to another drive, the original is deleted only after the copy is complete.
+- Stopping dotd cancels a copy that is in progress. The original stays, and the copy starts again the next time dotd runs.
 
 ## Troubleshooting
 

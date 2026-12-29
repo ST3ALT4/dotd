@@ -287,14 +287,29 @@ func Stop() error {
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("signalling pid %d: %w", pid, err)
 	}
-	for i := 0; i < 50; i++ {
-		time.Sleep(100 * time.Millisecond)
-		if !processAlive(pid) {
-			fmt.Println("dotd stopped")
+	if err := waitForDaemonExit(lockFilePath()); err != nil {
+		return err
+	}
+	fmt.Println("dotd stopped")
+	return nil
+}
+
+func waitForDaemonExit(lockPath string) error {
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("opening lock file: %w", err)
+	}
+	defer f.Close()
+
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, syscall.EINTR) {
+			return fmt.Errorf("waiting for the daemon to exit: %w", err)
+		}
 	}
-	return fmt.Errorf("pid %d did not exit within 5s", pid)
 }
 
 func Reload() error {

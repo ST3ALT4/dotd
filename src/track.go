@@ -129,6 +129,9 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 
 	alreadyInPlace := make(map[string]bool)
 	for _, e := range entries {
+		if t.ctx.Err() != nil {
+			return
+		}
 		name := e.Name()
 		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") {
 			continue

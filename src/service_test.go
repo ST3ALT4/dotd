@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSystemdQuote(t *testing.T) {
@@ -55,5 +56,23 @@ func TestLockAndRunningPID(t *testing.T) {
 	lock.Close()
 	if _, ok := runningPID(path); ok {
 		t.Error("lock released, but a daemon was still reported")
+	}
+}
+
+func TestWaitForDaemonExit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dotd.lock")
+	lock, err := acquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const heldFor = 100 * time.Millisecond
+	start := time.Now()
+	time.AfterFunc(heldFor, func() { lock.Close() })
+	if err := waitForDaemonExit(path); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited < heldFor {
+		t.Errorf("wait returned after %s, before the lock was released", waited)
 	}
 }

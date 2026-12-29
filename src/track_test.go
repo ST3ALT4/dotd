@@ -589,6 +589,22 @@ func TestMove_StopDuringCopyKeepsOriginal(t *testing.T) {
 	}
 }
 
+func TestScan_StartsNoMoveOnceCancelled(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "a.pdf")
+	touch(t, src)
+	ctx, cancel := context.WithCancel(context.Background())
+	tracker := newTestTracker(root, minimalCfg(t))
+	tracker.ctx = ctx
+
+	tracker.Scan()
+	cancel()
+	tracker.Scan()
+	if !exists(src) {
+		t.Error("a.pdf was moved after the context was cancelled")
+	}
+}
+
 func TestScan_DuplicateNamePerFileType(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{"a.pdf", "a.png", "invoice.pdf"} {
