@@ -158,7 +158,7 @@ For a real folder called `.dotd` directly in `~/Downloads`, write `./.dotd`.
 
 ### Mistakes in the config
 
-If the config has an error, dotd moves nothing until it is fixed. `dotd reload` shows what is wrong and usually the line:
+If the config has an error, dotd moves nothing until it is fixed. `dotd start`, `dotd status` and `dotd reload` show what is wrong and usually the line:
 
 ```
 error: config error: /home/you/.config/dotd/dotd.yaml: line 3: duplicate key "pdf"

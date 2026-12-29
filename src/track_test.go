@@ -805,3 +805,12 @@ func TestScan_DuplicateStaysWithItsOriginal(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareFolders_ReportsBlockedDownloads(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	touch(t, filepath.Join(home, "Downloads"))
+	if _, _, err := prepareFolders(); err == nil {
+		t.Error("Downloads is a file, but no error was reported")
+	}
+}

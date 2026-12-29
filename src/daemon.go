@@ -169,34 +169,50 @@ func Run() error {
 	}
 	defer lock.Close()
 
-	if !underSystemd() {
-		lp, err := logPath()
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
-			return err
-		}
-		rw, err := newRotatingWriter(lp, maxLogSize)
-		if err != nil {
-			return fmt.Errorf("opening log: %w", err)
-		}
-		defer rw.Close()
-		log.SetOutput(rw)
+	if underSystemd() {
+		return watchDownloads()
 	}
 
-	debug.SetGCPercent(20)
-
-	cfg, err := InitConfig()
+	lp, err := logPath()
 	if err != nil {
 		return err
 	}
-	root, err := DownloadsDir()
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
 		return err
+	}
+	rw, err := newRotatingWriter(lp, maxLogSize)
+	if err != nil {
+		return fmt.Errorf("opening log: %w", err)
+	}
+	defer rw.Close()
+	log.SetOutput(rw)
+
+	err = watchDownloads()
+	if err != nil {
+		log.Printf("dotd failed: %v", err)
+	}
+	return err
+}
+
+func prepareFolders() (cfg *Config, root string, err error) {
+	if cfg, err = InitConfig(); err != nil {
+		return nil, "", err
+	}
+	if root, err = DownloadsDir(); err != nil {
+		return nil, "", err
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
-		return fmt.Errorf("creating root %s: %w", root, err)
+		return nil, "", fmt.Errorf("creating %s: %w", root, err)
+	}
+	return cfg, root, nil
+}
+
+func watchDownloads() error {
+	debug.SetGCPercent(20)
+
+	cfg, root, err := prepareFolders()
+	if err != nil {
+		return err
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -237,6 +253,10 @@ func Start() error {
 	if pid, ok := runningPID(lockFilePath()); ok {
 		return fmt.Errorf("already running (pid %d)", pid)
 	}
+	cfg, root, err := prepareFolders()
+	if err != nil {
+		return err
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -263,11 +283,18 @@ func Start() error {
 	for i := 0; i < 60; i++ {
 		if pid, ok := runningPID(lockFilePath()); ok {
 			fmt.Printf("dotd started (pid %d), log: %s\n", pid, lp)
+			warnIfBroken(cfg, root)
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("daemon exited immediately, check %s", lp)
+}
+
+func warnIfBroken(cfg *Config, root string) {
+	if _, err := cfg.Load(root); err != nil {
+		fmt.Printf("config error: %v\nno files will be moved until it is fixed\n", err)
+	}
 }
 
 func Stop() error {
@@ -335,9 +362,22 @@ func Reload() error {
 	return nil
 }
 
+func showConfigError() {
+	_, file, err := configPath()
+	if err != nil {
+		return
+	}
+	root, err := DownloadsDir()
+	if err != nil {
+		return
+	}
+	warnIfBroken(NewConfigForPath(file), root)
+}
+
 func Status() {
 	if pid, ok := runningPID(lockFilePath()); ok {
 		fmt.Printf("running (pid %d)\n", pid)
+		showConfigError()
 	} else {
 		fmt.Println("not running")
 	}
