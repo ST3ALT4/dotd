@@ -327,30 +327,46 @@ func TestScan_ReloadMovesFilesAfterRuleEdit(t *testing.T) {
 	}
 }
 
-func TestPoll_DetectsChangeInDestFolder(t *testing.T) {
-	root := t.TempDir()
-	cfg := minimalCfg(t)
-
-	if err := os.MkdirAll(filepath.Join(root, "docs/pdf"), 0o755); err != nil {
-		t.Fatal(err)
+func trackerWithMisplacedFileAfterPoll(t *testing.T, root string) *Tracker {
+	t.Helper()
+	for _, dir := range []string{"docs/pdf", "images/png"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.MkdirAll(filepath.Join(root, "images/png"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tracker := newTestTracker(root, cfg)
+	tracker := newTestTracker(root, minimalCfg(t))
 	tracker.Poll()
-	tracker.Poll()
-
 	touch(t, filepath.Join(root, "docs/pdf", "x.png"))
-	old := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(root, old, old); err != nil {
-		t.Fatal(err)
-	}
-	tracker.Poll()
-	tracker.Poll()
+	return tracker
+}
 
+func TestPoll_ScansDestFoldersOnlyWhenRootChanges(t *testing.T) {
+	root := t.TempDir()
+	tracker := trackerWithMisplacedFileAfterPoll(t, root)
+
+	tracker.Poll()
+	tracker.Poll()
+	if !exists(filepath.Join(root, "docs/pdf", "x.png")) {
+		t.Fatal("Poll scanned docs/pdf although root had not changed")
+	}
+
+	waitForMtime()
+	touch(t, filepath.Join(root, "notes.txt"))
+	tracker.Poll()
+	tracker.Poll()
 	if !exists(filepath.Join(root, "images/png", "x.png")) {
-		t.Error("Poll should have noticed the change in docs/pdf and moved x.png")
+		t.Error("Poll should scan docs/pdf and move x.png once root has changed")
+	}
+}
+
+func TestScan_CoversDestFoldersWhenRootUnchanged(t *testing.T) {
+	root := t.TempDir()
+	tracker := trackerWithMisplacedFileAfterPoll(t, root)
+
+	tracker.Scan()
+	tracker.Poll()
+	if !exists(filepath.Join(root, "images/png", "x.png")) {
+		t.Error("a reload scan should move x.png without a change in root")
 	}
 }
 

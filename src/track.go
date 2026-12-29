@@ -40,23 +40,22 @@ type fileState struct {
 }
 
 type Tracker struct {
-	ctx            context.Context
-	root           string
-	cfg            *Config
-	pending        map[string]fileState
-	modsAtLastScan map[string]time.Time
-	dests          []string
-	minAge         time.Duration
+	ctx               context.Context
+	root              string
+	cfg               *Config
+	pending           map[string]fileState
+	rootModAtLastScan time.Time
+	dests             []string
+	minAge            time.Duration
 }
 
 func NewTracker(ctx context.Context, root string, cfg *Config) *Tracker {
 	return &Tracker{
-		ctx:            ctx,
-		root:           filepath.Clean(root),
-		cfg:            cfg,
-		pending:        make(map[string]fileState),
-		modsAtLastScan: make(map[string]time.Time),
-		minAge:         minFileAge,
+		ctx:     ctx,
+		root:    filepath.Clean(root),
+		cfg:     cfg,
+		pending: make(map[string]fileState),
+		minAge:  minFileAge,
 	}
 }
 
@@ -66,30 +65,14 @@ func (t *Tracker) Poll() {
 		log.Printf("poll: %v", err)
 		return
 	}
-	cur := make(map[string]time.Time, len(t.dests)+1)
-	cur[t.root] = rootInfo.ModTime()
-	for _, d := range t.dests {
-		if info, err := os.Stat(d); err == nil && info.IsDir() {
-			cur[d] = info.ModTime()
-		}
-	}
-	if len(t.pending) == 0 && !t.cfg.broken && sameMods(cur, t.modsAtLastScan) {
+
+	rootMod := rootInfo.ModTime()
+	rootUnchanged := rootMod.Equal(t.rootModAtLastScan)
+	if rootUnchanged && len(t.pending) == 0 && !t.cfg.broken {
 		return
 	}
-	t.modsAtLastScan = cur
+	t.rootModAtLastScan = rootMod
 	t.Scan()
-}
-
-func sameMods(a, b map[string]time.Time) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if w, ok := b[k]; !ok || !v.Equal(w) {
-			return false
-		}
-	}
-	return true
 }
 
 func (t *Tracker) Scan() {
@@ -144,6 +127,7 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 		return
 	}
 
+	alreadyInPlace := make(map[string]bool)
 	for _, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") {
@@ -154,7 +138,15 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 			continue
 		}
 		loc, ok := parsed.Folders.TargetFor(name)
-		if !ok || sameDir(loc, dir) {
+		if !ok {
+			continue
+		}
+		inPlace, checked := alreadyInPlace[loc]
+		if !checked {
+			inPlace = sameDir(loc, dir)
+			alreadyInPlace[loc] = inPlace
+		}
+		if inPlace {
 			continue
 		}
 
