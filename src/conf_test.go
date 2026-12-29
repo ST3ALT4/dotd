@@ -12,13 +12,18 @@ import (
 
 const testRoot = "/home/me/Downloads"
 
-func mustParse(t *testing.T, content string) Rules {
+func mustParse(t *testing.T, content string) ParsedConfig {
 	t.Helper()
-	rules, err := parseRules([]byte(content), testRoot)
+	parsed, err := parseConfig([]byte(content), testRoot)
 	if err != nil {
-		t.Fatalf("parseRules: %v", err)
+		t.Fatalf("parseConfig: %v", err)
 	}
-	return rules
+	return parsed
+}
+
+func mustParseFolders(t *testing.T, content string) Rules {
+	t.Helper()
+	return mustParse(t, content).Folders
 }
 
 func checkLocations(t *testing.T, rules Rules, want map[string]string) {
@@ -27,17 +32,17 @@ func checkLocations(t *testing.T, rules Rules, want map[string]string) {
 		if !filepath.IsAbs(loc) {
 			loc = filepath.Join(testRoot, loc)
 		}
-		if got, ok := rules.LocationFor(name); !ok || got != loc {
-			t.Errorf("LocationFor(%q) = (%q, %v), want %q", name, got, ok, loc)
+		if got, ok := rules.TargetFor(name); !ok || got != loc {
+			t.Errorf("TargetFor(%q) = (%q, %v), want %q", name, got, ok, loc)
 		}
 	}
 }
 
 func TestDefaultConf(t *testing.T) {
-	rules := mustParse(t, defaultConf)
+	rules := mustParseFolders(t, defaultConf)
 	seen := make(map[string]bool)
 	for _, r := range rules {
-		if !isWithin(r.Location, testRoot) {
+		if !isWithin(r.Target, testRoot) {
 			t.Errorf("default rule %v leaves the Downloads folder", r)
 		}
 		if seen[r.Extension] {
@@ -55,13 +60,13 @@ func TestDefaultConf(t *testing.T) {
 }
 
 func TestLocationForNormalizesExtension(t *testing.T) {
-	rules := mustParse(t, "docs/pdf: .PDF\nimages/png: png\n")
+	rules := mustParseFolders(t, "docs/pdf: .PDF\nimages/png: png\n")
 	checkLocations(t, rules, map[string]string{
 		"x.pdf": "docs/pdf", ".PDF": "docs/pdf", "a.b.PDF": "docs/pdf", ".png": "images/png",
 	})
 	for _, ext := range []string{".unknown", "", "pdf"} {
-		if got, ok := rules.LocationFor(ext); ok {
-			t.Errorf("LocationFor(%q) = %q, want no rule", ext, got)
+		if got, ok := rules.TargetFor(ext); ok {
+			t.Errorf("TargetFor(%q) = %q, want no rule", ext, got)
 		}
 	}
 }
@@ -76,8 +81,8 @@ func TestExtensionListStyles(t *testing.T) {
 		"quoted":     `"w": ".doc .docx"`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			want := Rules{{Extension: ".doc", Location: testRoot + "/w"}, {Extension: ".docx", Location: testRoot + "/w"}}
-			if got := mustParse(t, content); !slices.Equal(got, want) {
+			want := Rules{{Extension: ".doc", Target: testRoot + "/w"}, {Extension: ".docx", Target: testRoot + "/w"}}
+			if got := mustParseFolders(t, content); !slices.Equal(got, want) {
 				t.Errorf("got %v, want %v", got, want)
 			}
 		})
@@ -85,11 +90,11 @@ func TestExtensionListStyles(t *testing.T) {
 }
 
 func TestNumericExtensionsStayText(t *testing.T) {
-	checkLocations(t, mustParse(t, "parts: [001, .5]\n"), map[string]string{".001": "parts", ".5": "parts"})
+	checkLocations(t, mustParseFolders(t, "parts: [001, .5]\n"), map[string]string{".001": "parts", ".5": "parts"})
 }
 
 func TestNestedFoldersAndFirstMatchWins(t *testing.T) {
-	rules := mustParse(t, `
+	rules := mustParseFolders(t, `
 a:
   b:
     c: .deep .dup
@@ -104,7 +109,7 @@ empty:
 }
 
 func TestNamePatterns(t *testing.T) {
-	rules := mustParse(t, `
+	rules := mustParseFolders(t, `
 docs: .pdf
 invoices: ["*Invoice*.pdf", "tax ????.pdf"]
 late: ["*invoice*"]
@@ -118,7 +123,7 @@ shots: Screenshot*
 
 func TestFoldersOutsideDownloads(t *testing.T) {
 	t.Setenv("HOME", "/home/me")
-	rules := mustParse(t, `
+	rules := mustParseFolders(t, `
 ~/Documents:
   pdf: .pdf
 /mnt/usb/movies: .mkv
@@ -132,7 +137,7 @@ func TestFoldersOutsideDownloads(t *testing.T) {
 
 func TestEmptyConfigHasNoRules(t *testing.T) {
 	for _, content := range []string{"", "# only a comment\n", "---\n"} {
-		if rules := mustParse(t, content); len(rules) != 0 {
+		if rules := mustParseFolders(t, content); len(rules) != 0 {
 			t.Errorf("%q: got %v, want no rules", content, rules)
 		}
 	}
@@ -156,6 +161,17 @@ func TestInvalidConfigReportsLine(t *testing.T) {
 		"bad pattern":       {"a: ['x*[']\n", "line 1: invalid name pattern"},
 		"bad pattern start": {"a: ['[x*']\n", "line 1: invalid name pattern"},
 		"bad pattern later": {"a: ['*a*b*[c']\n", "line 1: invalid name pattern"},
+		"options as folder": {".dotd: .x\n", "line 1: .dotd holds dotd's options, use ./.dotd"},
+		"unknown option":    {".dotd:\n  dup: x\n", `line 2: unknown option "dup"`},
+		"options key typo":  {".dotdd:\n  duplicate_name:\n    .pdf: '{name}_{n}{ext}'\n", "line 3: "},
+		"not per type":      {".dotd:\n  duplicate_name: '{name}{n}{ext}'\n", "line 2: expected"},
+		"no counter":        {".dotd: {duplicate_name: {.a: '{name}{ext}'}}\n", "needs {n}"},
+		"no extension":      {".dotd: {duplicate_name: {.a: '{name}{n}'}}\n", "must end with {ext}"},
+		"placeholder typo":  {".dotd: {duplicate_name: {.a: '{nam}{n}{ext}'}}\n", "unknown placeholder {nam}"},
+		"open brace":        {".dotd: {duplicate_name: {.a: '{name{n}{ext}'}}\n", "unmatched brace"},
+		"slash in template": {".dotd: {duplicate_name: {.a: 'x/{n}{ext}'}}\n", "without /"},
+		"type set twice":    {".dotd:\n  duplicate_name:\n    .a .b: '{n}{ext}'\n    .B: '{n}{ext}'\n", "line 4: .b is set twice"},
+		"default twice":     {".dotd:\n  duplicate_name:\n    default: '{n}{ext}'\n    default: '{n}{ext}'\n", "line 4: default is set twice"},
 		"double extension":  {"a: .tar.gz\n", `use a name pattern like "*.tar.gz"`},
 		"empty name":        {"'': .y\n", "line 1: folder name"},
 		"map inside list":   {"a:\n  - b: .x\n", "line 2: expected extensions"},
@@ -163,7 +179,7 @@ func TestInvalidConfigReportsLine(t *testing.T) {
 		"cyclic alias":      {"a: &x\n  b: *x\n", "line 2"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rules, err := parseRules([]byte(tc.content), testRoot)
+			rules, err := parseConfig([]byte(tc.content), testRoot)
 			if err == nil {
 				t.Fatalf("got rules %v, want an error", rules)
 			}
@@ -192,7 +208,7 @@ func TestInitConfigCreatesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkLocations(t, rules, map[string]string{".pdf": "docs/pdf"})
+	checkLocations(t, rules.Folders, map[string]string{".pdf": "docs/pdf"})
 	if buf.Len() != 0 {
 		t.Errorf("unexpected log output: %s", buf.String())
 	}
@@ -237,5 +253,35 @@ func TestConfigErrorLoggedOncePerState(t *testing.T) {
 	cfg.loadLogged(testRoot)
 	if n := strings.Count(buf.String(), "fixed\n"); n != 1 {
 		t.Fatalf("recovery logged %d times, want 1:\n%s", n, buf.String())
+	}
+}
+
+func TestDuplicateNameFor(t *testing.T) {
+	parsed := mustParse(t, `
+.dotd:
+  duplicate_name:
+    default: "{name}+{n}{ext}"
+    .jpg PNG: "{name}-{date}-{n}{ext}"
+    .pdf: "{name}_{n}{ext}"
+    "*invoice*": "{name}-copy{n}{ext}"
+./.dotd: .x
+docs: {.dotd: .y}
+`)
+	for name, want := range map[string]string{
+		"a.txt": "{name}+{n}{ext}", "a.JPG": "{name}-{date}-{n}{ext}", "a.png": "{name}-{date}-{n}{ext}",
+		"a.pdf": "{name}_{n}{ext}", "My Invoice.pdf": "{name}-copy{n}{ext}",
+	} {
+		if got := parsed.DuplicateNameFor(name); got != want {
+			t.Errorf("DuplicateNameFor(%q) = %q, want %q", name, got, want)
+		}
+	}
+	checkLocations(t, parsed.Folders, map[string]string{".x": ".dotd", ".y": "docs/.dotd"})
+}
+
+func TestDuplicateNameDefaultsWithoutOptions(t *testing.T) {
+	for _, content := range []string{"a: .x\n", ".dotd:\na: .x\n", ".dotd: {duplicate_name: }\n", defaultConf} {
+		if got := mustParse(t, content).DuplicateNameFor("a.x"); got != builtinDuplicateName {
+			t.Errorf("got %q, want %q", got, builtinDuplicateName)
+		}
 	}
 }

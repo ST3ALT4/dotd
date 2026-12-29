@@ -93,17 +93,17 @@ func sameMods(a, b map[string]time.Time) bool {
 }
 
 func (t *Tracker) Scan() {
-	rules, err := t.cfg.loadLogged(t.root)
+	parsed, err := t.cfg.loadLogged(t.root)
 	if err != nil {
 		clear(t.pending)
 		return
 	}
-	t.rememberDests(rules.Destinations())
+	t.rememberDests(parsed.Folders.Destinations())
 
 	seen := make(map[string]bool)
-	t.scanDir(rules, t.root, seen)
+	t.scanDir(parsed, t.root, seen)
 	for _, d := range t.dests {
-		t.scanDir(rules, d, seen)
+		t.scanDir(parsed, d, seen)
 	}
 
 	for p := range t.pending {
@@ -135,7 +135,7 @@ func sameDir(a, b string) bool {
 	return aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo)
 }
 
-func (t *Tracker) scanDir(rules Rules, dir string, seen map[string]bool) {
+func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if dir == t.root || !errors.Is(err, fs.ErrNotExist) {
@@ -153,7 +153,7 @@ func (t *Tracker) scanDir(rules Rules, dir string, seen map[string]bool) {
 		if partialExts[strings.ToLower(filepath.Ext(name))] {
 			continue
 		}
-		loc, ok := rules.LocationFor(name)
+		loc, ok := parsed.Folders.TargetFor(name)
 		if !ok || sameDir(loc, dir) {
 			continue
 		}
@@ -175,7 +175,7 @@ func (t *Tracker) scanDir(rules Rules, dir string, seen map[string]bool) {
 			continue
 		}
 
-		dest, err := t.move(path, loc)
+		dest, err := t.move(path, loc, parsed.DuplicateNameFor(name))
 		if err != nil {
 			log.Printf("move %s: %v", path, err)
 			delete(t.pending, path)
@@ -187,14 +187,14 @@ func (t *Tracker) scanDir(rules Rules, dir string, seen map[string]bool) {
 	}
 }
 
-func (t *Tracker) move(src, dir string) (string, error) {
+func (t *Tracker) move(src, dir, template string) (string, error) {
 	if err := t.createDirUnlessDriveMissing(dir); err != nil {
 		return "", err
 	}
 	name := filepath.Base(src)
-	dest, err := renameWithoutReplacing(src, dir, name)
+	dest, err := renameWithoutReplacing(src, dir, name, template)
 	if errors.Is(err, syscall.EXDEV) {
-		return t.moveAcrossFilesystems(src, dir, name)
+		return t.moveAcrossFilesystems(src, dir, name, template)
 	}
 	return dest, err
 }
@@ -210,9 +210,9 @@ func (t *Tracker) createDirUnlessDriveMissing(dir string) error {
 	return nil
 }
 
-func renameWithoutReplacing(src, dir, name string) (string, error) {
+func renameWithoutReplacing(src, dir, name, template string) (string, error) {
 	for {
-		dest := uniquePath(dir, name)
+		dest := uniquePath(dir, name, template)
 		claim, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if errors.Is(err, fs.ErrExist) {
 			continue
@@ -229,12 +229,12 @@ func renameWithoutReplacing(src, dir, name string) (string, error) {
 	}
 }
 
-func (t *Tracker) moveAcrossFilesystems(src, dir, name string) (string, error) {
+func (t *Tracker) moveAcrossFilesystems(src, dir, name, template string) (string, error) {
 	tmp, err := copyToTemp(t.ctx, src, dir)
 	if err != nil {
 		return "", err
 	}
-	dest, err := renameWithoutReplacing(tmp, dir, name)
+	dest, err := renameWithoutReplacing(tmp, dir, name, template)
 	if err != nil {
 		_ = os.Remove(tmp)
 		return "", err
@@ -305,17 +305,5 @@ func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		d.Close()
-	}
-}
-
-func uniquePath(dir, name string) string {
-	ext := filepath.Ext(name)
-	base := strings.TrimSuffix(name, ext)
-	dest := filepath.Join(dir, name)
-	for i := 1; ; i++ {
-		if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
-			return dest
-		}
-		dest = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
 	}
 }

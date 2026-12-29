@@ -387,7 +387,7 @@ func TestMove_NeverReplacesExistingFile(t *testing.T) {
 	}
 	touch(t, filepath.Join(root, "a.pdf"))
 
-	dest, err := tracker.move(filepath.Join(root, "a.pdf"), dir)
+	dest, err := tracker.move(filepath.Join(root, "a.pdf"), dir, builtinDuplicateName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,13 +492,13 @@ func TestMove_MissingDriveIsNotCreated(t *testing.T) {
 	touch(t, src)
 	tracker := newTestTracker(root, minimalCfg(t))
 
-	if _, err := tracker.move(src, filepath.Join(drives, "usb", "movies")); err == nil {
+	if _, err := tracker.move(src, filepath.Join(drives, "usb", "movies"), builtinDuplicateName); err == nil {
 		t.Error("expected an error for a missing drive")
 	}
 	if exists(filepath.Join(drives, "usb")) || !exists(src) {
 		t.Error("the drive folder was created or the file was lost")
 	}
-	if _, err := tracker.move(src, filepath.Join(drives, "movies")); err != nil {
+	if _, err := tracker.move(src, filepath.Join(drives, "movies"), builtinDuplicateName); err != nil {
 		t.Errorf("parent exists, so the move should work: %v", err)
 	}
 }
@@ -532,7 +532,7 @@ func TestMove_AcrossFilesystems(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dest, err := newTestTracker(root, minimalCfg(t)).move(src, dir)
+	dest, err := newTestTracker(root, minimalCfg(t)).move(src, dir, builtinDuplicateName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,10 +565,32 @@ func TestMove_StopDuringCopyKeepsOriginal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := NewTracker(ctx, root, minimalCfg(t)).move(src, dir); !errors.Is(err, context.Canceled) {
+	if _, err := NewTracker(ctx, root, minimalCfg(t)).move(src, dir, builtinDuplicateName); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 || !exists(src) {
 		t.Errorf("source kept: %v, leftovers: %v", exists(src), entries)
+	}
+}
+
+func TestScan_DuplicateNamePerFileType(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a.pdf", "a.png", "invoice.pdf"} {
+		touch(t, filepath.Join(root, name))
+		touch(t, filepath.Join(root, "all", name))
+	}
+	tracker := trackerWithConf(t, root, `
+.dotd:
+  duplicate_name:
+    .pdf: "{name}_{n}{ext}"
+    "*invoice*": "{name}-copy{n}{ext}"
+all: .pdf .png
+`)
+	tracker.Scan()
+	tracker.Scan()
+	for _, want := range []string{"a_1.pdf", "a (1).png", "invoice-copy1.pdf"} {
+		if !exists(filepath.Join(root, "all", want)) {
+			t.Errorf("missing %s", want)
+		}
 	}
 }

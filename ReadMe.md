@@ -70,6 +70,24 @@ docs:
 - Outside folders only receive files: dotd never scans them or moves anything out of them, so changing a rule does not re-sort files already there.
 - Outside your home folder, the parent folder must already exist. This stops dotd from writing to your main disk when a drive is unplugged.
 
+### Naming duplicates
+
+When a file with the same name already exists, the incoming file is renamed and the existing one is left alone. Set the new name for each file type under the reserved `.dotd` key:
+
+```yaml
+.dotd:
+  duplicate_name:
+    default: "{name} ({n}){ext}"           # report (1).txt
+    .pdf: "{name}_{n}{ext}"                # report_1.pdf
+    .jpg .png: "{name}-{date}-{n}{ext}"    # cat-2026-12-29-1.jpg
+    "*invoice*": "{name}-copy{n}{ext}"     # invoice-copy1.pdf
+```
+
+- `{name}` is the original name, `{n}` counts up from 1, `{date}` is the day of the move and `{ext}` is the extension with its dot.
+- Every template needs `{n}` and must end with `{ext}`.
+- Name patterns win over extensions, and types that are not listed use `default`. The whole section is optional.
+- For a real folder called `.dotd` at the top level, write `./.dotd`.
+
 Edit the file to add your own, then run `dotd reload` to rescan `~/Downloads` immediately (new changes are also picked up automatically):
 
 ```bash
@@ -93,7 +111,7 @@ Existing config files are never rewritten. To adopt the newer defaults, rename `
 - dotd checks the modified time of `~/Downloads` and of each destination folder inside it, and only scans when something changed.
 - A file is moved only after its size has stopped changing and it has not been modified for 5 seconds, so downloads in progress are left alone.
 - Unfinished browser downloads (`.crdownload`, `.part`, `.tmp`) are ignored.
-- If a file with the same name already exists, the new one is renamed, like `report (1).pdf`. An existing file is never overwritten.
+- If a file with the same name already exists, the new one is renamed, by default to `report (1).pdf`. An existing file is never overwritten.
 - Moving to another drive copies the file first and deletes the original only once the copy is complete.
 - If `dotd.yaml` is unreadable or invalid, nothing is moved and the log says so once (and again when it is fixed).
 - Files directly in `~/Downloads` are moved. Destination folders inside `~/Downloads` are also checked: a file whose rule points to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
