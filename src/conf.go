@@ -160,7 +160,10 @@ func resolveFolder(name, parent, root string) (string, error) {
 		return "", fmt.Errorf("invalid folder %q: `..` is not allowed", name)
 	}
 	isTopLevel := parent == ""
+	startsOutside := strings.HasPrefix(name, "~") || filepath.IsAbs(name)
 	switch {
+	case !isTopLevel && startsOutside:
+		return "", fmt.Errorf("%q must not be inside another folder, move it to the top level (for a real folder with that name, write \"./%s\")", name, name)
 	case !isTopLevel:
 		return filepath.Join(parent, name), nil
 	case name == "~" || strings.HasPrefix(name, "~/"):
@@ -169,6 +172,8 @@ func resolveFolder(name, parent, root string) (string, error) {
 			return "", fmt.Errorf("finding home directory: %w", err)
 		}
 		return filepath.Join(home, name[1:]), nil
+	case strings.HasPrefix(name, "~"):
+		return "", fmt.Errorf("%q is not supported, only ~/ for your own home folder (for a real folder with that name, write \"./%s\")", name, name)
 	case filepath.IsAbs(name):
 		return filepath.Clean(name), nil
 	default:

@@ -154,6 +154,9 @@ func TestInvalidConfigReportsLine(t *testing.T) {
 		"hidden parent":     {"~/a/../b: .y\n", "line 1: invalid folder"},
 		"Downloads itself":  {testRoot + ": .y\n", "line 1: /home/me/Downloads is the folder being sorted"},
 		"dot":               {".: .y\n", "line 1: /home/me/Downloads is the folder being sorted"},
+		"nested home":       {"docs:\n  ~/Documents: .y\n", "line 2: \"~/Documents\" must not be inside another folder"},
+		"nested absolute":   {"docs:\n  /mnt/usb: .y\n", "line 2: \"/mnt/usb\" must not be inside another folder"},
+		"other user's home": {"~bob/x: .y\n", "line 1: \"~bob/x\" is not supported"},
 		"unquoted pattern":  {"a: [*invoice*]\n", "need quotes"},
 		"unquoted simple":   {"a: *invoice\n", "need quotes"},
 		"unquoted ext":      {"a: [*.pdf]\n", "need quotes"},
@@ -266,4 +269,9 @@ func TestDuplicateNameDefaultsWithoutOptions(t *testing.T) {
 			t.Errorf("got %q, want %q", got, builtinDuplicateName)
 		}
 	}
+}
+
+func TestTildeFolderCanBeEscaped(t *testing.T) {
+	rules := mustParseFolders(t, "./~old: .x\ndocs: {./~old: .y}\n")
+	checkLocations(t, rules, map[string]string{".x": "~old", ".y": "docs/~old"})
 }

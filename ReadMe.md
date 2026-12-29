@@ -85,6 +85,7 @@ images:
 | `/mnt/usb/movies: .mkv` | `/mnt/usb/movies` |
 
 - A key can appear only once at each level, and `..` is not allowed.
+- Folders starting with `~/` or `/` must be at the top level, not inside another folder. For a real folder whose name starts with `~`, write `./~name`.
 - **Folders outside `~/Downloads` only receive files.** dotd never scans them or moves anything out of them, so changing a rule does not re-sort files that are already there. The same goes for a folder in `~/Downloads` that is a link to somewhere outside it.
 - Outside your home folder, the parent folder must already exist: `/mnt/usb/movies` needs `/mnt/usb`. This helps to avoid filling your main disk when a drive is not mounted.
 
