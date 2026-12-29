@@ -1,26 +1,31 @@
 package src
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const (
-	appDirName     = "dotd"
-	configFileName = "dotd.conf"
+	appDirName        = "dotd"
+	configFileName    = "dotd.yaml"
+	oldConfigFileName = "dotd.conf"
 )
 
-type fileConfig struct {
+type Rule struct {
 	Extension string
 	Location  string
 }
+
+type Rules []Rule
 
 type Config struct {
 	path   string
@@ -33,9 +38,11 @@ func NewConfigForPath(path string) *Config {
 
 const defaultConf = `# dotd configuration.
 #
-# Nested folders: a key with no value is a folder, a key followed by a list of
-# extensions is a leaf. Files with those extensions go to the folder formed by
-# the keys above them, e.g. images/jpg. Use spaces (not tabs) to indent.
+# This is a YAML file. Keys are nested folders, and the innermost key lists the
+# extensions that go there, e.g. .jpg files go to images/jpg. Both list styles
+# work:
+#   word: .doc .docx
+#   word: [.doc, .docx]
 # The first matching rule wins.
 docs:
   pdf: .pdf
@@ -79,15 +86,6 @@ code:
   python: .ipynb
 `
 
-func defaultEntries() []fileConfig {
-	var out []fileConfig
-	_ = walkReader(strings.NewReader(defaultConf), func(ext, loc string) bool {
-		out = append(out, fileConfig{Extension: ext, Location: loc})
-		return true
-	})
-	return out
-}
-
 func configPath() (dir string, file string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -124,134 +122,123 @@ func normalizeExt(ext string) string {
 	return ext
 }
 
-func stripComment(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '#' && (i == 0 || s[i-1] == ' ') {
-			return s[:i]
+func parseRules(data []byte) (Rules, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) == 0 || isNull(doc.Content[0]) {
+		return nil, nil
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("line %d: expected `folder: extensions`", root.Line)
+	}
+	var rules Rules
+	if err := rules.addFolder(root, ""); err != nil {
+		return nil, err
+	}
+	return rules, nil
+}
+
+func isNull(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Tag == "!!null"
+}
+
+func (r *Rules) addFolder(folder *yaml.Node, parent string) error {
+	seen := make(map[string]bool)
+	for i := 0; i < len(folder.Content); i += 2 {
+		key, val := folder.Content[i], folder.Content[i+1]
+		if key.Kind != yaml.ScalarNode || strings.TrimSpace(key.Value) == "" {
+			return fmt.Errorf("line %d: folder name must be plain text", key.Line)
+		}
+		if seen[key.Value] {
+			return fmt.Errorf("line %d: duplicate key %q", key.Line, key.Value)
+		}
+		seen[key.Value] = true
+
+		loc, err := validateLocation(filepath.Join(parent, key.Value))
+		if err != nil {
+			return fmt.Errorf("line %d: %w", key.Line, err)
+		}
+		if val.Kind == yaml.MappingNode {
+			err = r.addFolder(val, loc)
+		} else {
+			err = r.addExtensions(val, loc)
+		}
+		if err != nil {
+			return err
 		}
 	}
-	return s
+	return nil
 }
 
-type frame struct {
-	indent int
-	path   string
-	skip   bool
-}
-
-func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
-	var stack []frame
-	sc := bufio.NewScanner(r)
-	for sc.Scan() {
-		raw := stripComment(sc.Text())
-		line := strings.TrimSpace(raw)
-		if line == "" {
+func (r *Rules) addExtensions(val *yaml.Node, loc string) error {
+	items := []*yaml.Node{val}
+	if val.Kind == yaml.SequenceNode {
+		items = val.Content
+	}
+	for _, item := range items {
+		if item.Kind != yaml.ScalarNode {
+			return fmt.Errorf("line %d: %s: expected extensions", item.Line, loc)
+		}
+		if isNull(item) {
 			continue
 		}
-		indent := len(raw) - len(strings.TrimLeft(raw, " "))
-		if strings.HasPrefix(raw[indent:], "\t") {
-			continue
-		}
-
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
-
-		for len(stack) > 0 && stack[len(stack)-1].indent >= indent {
-			stack = stack[:len(stack)-1]
-		}
-
-		f := frame{indent: indent}
-		path := key
-		if n := len(stack); n > 0 {
-			f.skip = stack[n-1].skip
-			path = stack[n-1].path + "/" + key
-		}
-		if key == "" {
-			f.skip = true
-		}
-		if !f.skip {
-			if loc, err := validateLocation(path); err == nil {
-				f.path = loc
-			} else {
-				f.skip = true
-			}
-		}
-
-		if val == "" {
-			stack = append(stack, f)
-			continue
-		}
-		leaf := f
-		leaf.skip = true
-		stack = append(stack, leaf)
-		if f.skip {
-			continue
-		}
-		exts := strings.FieldsFunc(val, func(r rune) bool {
-			return r == ' ' || r == ',' || r == '[' || r == ']'
-		})
-		for _, e := range exts {
-			if ext := normalizeExt(e); ext != "" && !fn(ext, f.path) {
-				return nil
+		for _, e := range strings.FieldsFunc(item.Value, isSeparator) {
+			if ext := normalizeExt(e); ext != "" {
+				*r = append(*r, Rule{Extension: ext, Location: loc})
 			}
 		}
 	}
-	return sc.Err()
+	return nil
 }
 
-func (c *Config) walkConf(fn func(ext, loc string) bool) error {
-	err := c.walk(fn)
+func isSeparator(c rune) bool {
+	return c == ',' || unicode.IsSpace(c)
+}
+
+func (r Rules) LocationFor(ext string) (string, bool) {
+	ext = normalizeExt(ext)
+	for _, rule := range r {
+		if rule.Extension == ext {
+			return rule.Location, true
+		}
+	}
+	return "", false
+}
+
+func (r Rules) Destinations() []string {
+	var dests []string
+	for _, rule := range r {
+		if !slices.Contains(dests, rule.Location) {
+			dests = append(dests, rule.Location)
+		}
+	}
+	return dests
+}
+
+func (c *Config) Load() (Rules, error) {
+	data, err := os.ReadFile(c.path)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := parseRules(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", c.path, err)
+	}
+	return rules, nil
+}
+
+func (c *Config) loadLogged() (Rules, error) {
+	rules, err := c.Load()
 	if err != nil && !c.broken {
-		log.Printf("config %s: %v (no files will be moved until it is readable)", c.path, err)
+		log.Printf("config error: %v (no files will be moved until it is fixed)", err)
 	} else if err == nil && c.broken {
-		log.Printf("config %s: readable again", c.path)
+		log.Printf("config %s: fixed", c.path)
 	}
 	c.broken = err != nil
-	return err
-}
-
-func (c *Config) walk(fn func(ext, loc string) bool) error {
-	f, err := os.Open(c.path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return walkReader(f, fn)
-}
-
-func (c *Config) LocationFor(ext string) (string, bool) {
-	ext = normalizeExt(ext)
-	if ext == "" {
-		return "", false
-	}
-	var found string
-	var ok bool
-	if err := c.walkConf(func(e, loc string) bool {
-		if e == ext {
-			found, ok = loc, true
-			return false
-		}
-		return true
-	}); err != nil {
-		return "", false
-	}
-	return found, ok
-}
-
-func (c *Config) Destinations() []string {
-	var dests []string
-	seen := make(map[string]bool)
-	_ = c.walkConf(func(_, loc string) bool {
-		if !seen[loc] {
-			seen[loc] = true
-			dests = append(dests, loc)
-		}
-		return true
-	})
-	return dests
+	return rules, err
 }
 
 func InitConfig() (*Config, error) {
@@ -273,5 +260,13 @@ func InitConfig() (*Config, error) {
 		return nil, err
 	}
 	fmt.Println("Created default config at", file)
+	if old := filepath.Join(dir, oldConfigFileName); fileExists(old) {
+		log.Printf("%s is no longer read, using default rules; to keep your rules run: mv %s %s", old, old, file)
+	}
 	return &Config{path: file}, nil
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

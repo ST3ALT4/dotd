@@ -5,195 +5,169 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestDefaultEntries(t *testing.T) {
-	entries := defaultEntries()
-	if len(entries) == 0 {
-		t.Fatal("defaultEntries() returned empty slice")
-	}
-
-	seen := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		if e.Extension == "" || e.Location == "" {
-			t.Errorf("empty field in DefaultEntries: %+v", e)
-		}
-		if seen[e.Extension] {
-			t.Errorf("duplicate extension %q in DefaultEntries", e.Extension)
-		}
-		seen[e.Extension] = true
-	}
-}
-
-func TestLocationForLazy(t *testing.T) {
-	dir := t.TempDir()
-	confPath := filepath.Join(dir, "dotd.conf")
-
-	content := `# comment line
-
-docs/pdf: .PDF
-images/png: png
-../outside: .bad
-/abs: .abs
-`
-	if err := os.WriteFile(confPath, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := NewConfigForPath(confPath)
-
-	cases := []struct {
-		ext  string
-		want string
-		ok   bool
-	}{
-		{".pdf", "docs/pdf", true},
-		{".PDF", "docs/pdf", true},
-		{"pdf", "docs/pdf", true},
-		{".png", "images/png", true},
-		{".bad", "", false},
-		{".abs", "", false},
-		{".unknown", "", false},
-		{"", "", false},
-	}
-
-	for _, tc := range cases {
-		got, ok := cfg.LocationFor(tc.ext)
-		if ok != tc.ok || got != tc.want {
-			t.Errorf("LocationFor(%q) = (%q, %v), want (%q, %v)", tc.ext, got, ok, tc.want, tc.ok)
-		}
-	}
-
-	if err := os.WriteFile(confPath, []byte(content+"audio/mp3: .mp3\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := cfg.LocationFor(".mp3"); !ok || got != "audio/mp3" {
-		t.Errorf("after live edit: LocationFor(.mp3) = (%q, %v), want (audio/mp3, true)", got, ok)
-	}
-}
-
-func TestInitConfigCreatesDefault(t *testing.T) {
-	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
-
-	cfg, err := InitConfig()
-	if err != nil {
-		t.Fatalf("InitConfig() error: %v", err)
-	}
-
-	confFile := filepath.Join(tmpHome, ".config", "dotd", "dotd.conf")
-	if _, err := os.Stat(confFile); err != nil {
-		t.Fatalf("expected %s to be created: %v", confFile, err)
-	}
-
-	if got, ok := cfg.LocationFor(".pdf"); !ok || got != "docs/pdf" {
-		t.Errorf("LocationFor(.pdf) = (%q, %v), want (docs/pdf, true)", got, ok)
-	}
-}
-
-func TestDestinations(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "dotd.conf")
-	content := "# comment\ndocs/pdf: .pdf .PDFX\nbad line\nimages/png: .png\n../out: .bad\n"
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got := NewConfigForPath(p).Destinations()
-	want := []string{"docs/pdf", "images/png"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("Destinations() = %v, want %v", got, want)
-	}
-	if d := NewConfigForPath(filepath.Join(t.TempDir(), "missing")).Destinations(); len(d) != 0 {
-		t.Errorf("missing file: got %v, want none", d)
-	}
-}
-
-func writeConf(t *testing.T, content string) *Config {
+func mustParse(t *testing.T, content string) Rules {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "dotd.conf")
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
+	rules, err := parseRules([]byte(content))
+	if err != nil {
+		t.Fatalf("parseRules: %v", err)
 	}
-	return NewConfigForPath(p)
+	return rules
 }
 
-func TestNestedConfig(t *testing.T) {
-	cfg := writeConf(t, `# top comment
-docs:
-  pdf: .pdf          # inline comment
-  word: .DOC docx, [odt]
-
-images:
-  jpg: .jpg .jpeg
-work/invoices: .inv
-a:
-  b:
-    c:
-      deep: .deep
-`)
-	cases := map[string]string{
-		".pdf": "docs/pdf", ".doc": "docs/word", ".docx": "docs/word", ".odt": "docs/word",
-		".jpeg": "images/jpg", ".inv": "work/invoices", ".deep": "a/b/c/deep",
-	}
-	for ext, want := range cases {
-		if got, ok := cfg.LocationFor(ext); !ok || got != want {
-			t.Errorf("LocationFor(%q) = (%q, %v), want %q", ext, got, ok, want)
+func checkLocations(t *testing.T, rules Rules, want map[string]string) {
+	t.Helper()
+	for ext, loc := range want {
+		if got, ok := rules.LocationFor(ext); !ok || got != loc {
+			t.Errorf("LocationFor(%q) = (%q, %v), want %q", ext, got, ok, loc)
 		}
-	}
-	if _, ok := cfg.LocationFor(".comment"); ok {
-		t.Error("inline comment text must not become an extension")
 	}
 }
 
-func TestNestedConfigInvalidAndMixed(t *testing.T) {
-	cfg := writeConf(t, `bad:
-  ..:
-    x: .escaped
-  ok: .fine
-/abs:
-  y: .absolute
-leaf: .leaf
-  child: .orphan
-	tabbed: .tabbed
-first:
-  two: .first
-`)
-	for ext, want := range map[string]string{".fine": "bad/ok", ".leaf": "leaf", ".first": "first/two"} {
-		if got, ok := cfg.LocationFor(ext); !ok || got != want {
-			t.Errorf("LocationFor(%q) = (%q, %v), want %q", ext, got, ok, want)
+func TestDefaultConf(t *testing.T) {
+	rules := mustParse(t, defaultConf)
+	seen := make(map[string]bool)
+	for _, r := range rules {
+		if seen[r.Extension] {
+			t.Errorf("duplicate extension %q in the default config", r.Extension)
 		}
+		seen[r.Extension] = true
 	}
-	for _, ext := range []string{".escaped", ".absolute", ".orphan", ".tabbed"} {
-		if got, ok := cfg.LocationFor(ext); ok {
+	checkLocations(t, rules, map[string]string{
+		".pdf": "docs/pdf", ".png": "images/png", ".jpg": "images/jpg", ".txt": "docs/text",
+		".md": "docs/markdown", ".xlsx": "docs/excel", ".pptx": "docs/presentations",
+		".html": "web/html", ".css": "web/css", ".js": "web/javascript",
+		".ipynb": "code/python", ".zip": "archives/zip", ".tar": "archives/tar", ".7z": "archives/7z",
+		".docx": "docs/word", ".mkv": "video/mkv", ".deb": "installers/linux",
+	})
+}
+
+func TestLocationForNormalizesExtension(t *testing.T) {
+	rules := mustParse(t, "docs/pdf: .PDF\nimages/png: png\n")
+	checkLocations(t, rules, map[string]string{
+		".pdf": "docs/pdf", ".PDF": "docs/pdf", "pdf": "docs/pdf", ".png": "images/png",
+	})
+	for _, ext := range []string{".unknown", ""} {
+		if got, ok := rules.LocationFor(ext); ok {
 			t.Errorf("LocationFor(%q) = %q, want no rule", ext, got)
 		}
 	}
 }
 
-func TestDefaultEntriesBackCompat(t *testing.T) {
-	got := map[string]string{}
-	for _, e := range defaultEntries() {
-		got[e.Extension] = e.Location
-	}
-	for ext, want := range map[string]string{
-		".pdf": "docs/pdf", ".png": "images/png", ".jpg": "images/jpg", ".txt": "docs/text",
-		".md": "docs/markdown", ".xlsx": "docs/excel", ".pptx": "docs/presentations",
-		".html": "web/html", ".css": "web/css", ".js": "web/javascript",
-		".ipynb": "code/python", ".zip": "archives/zip", ".tar": "archives/tar",
-		".docx": "docs/word", ".mkv": "video/mkv", ".deb": "installers/linux",
+func TestExtensionListStyles(t *testing.T) {
+	for name, content := range map[string]string{
+		"spaces":     "w: .doc .docx  # .comment",
+		"commas":     "w: .doc, .docx",
+		"flow list":  "w: [.doc, docx]",
+		"flow space": "w: [.doc .docx]",
+		"block list": "w:\n  - .doc\n  - '.docx'",
+		"quoted":     `"w": ".doc .docx"`,
 	} {
-		if got[ext] != want {
-			t.Errorf("default %s = %q, want %q", ext, got[ext], want)
+		t.Run(name, func(t *testing.T) {
+			want := Rules{{".doc", "w"}, {".docx", "w"}}
+			if got := mustParse(t, content); !slices.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestNumericExtensionsStayText(t *testing.T) {
+	checkLocations(t, mustParse(t, "parts: [001, .5]\n"), map[string]string{".001": "parts", ".5": "parts"})
+}
+
+func TestNestedFoldersAndFirstMatchWins(t *testing.T) {
+	rules := mustParse(t, `
+a:
+  b:
+    c: .deep .dup
+work/invoices: .inv
+z: .dup
+empty:
+`)
+	checkLocations(t, rules, map[string]string{".deep": "a/b/c", ".inv": "work/invoices", ".dup": "a/b/c"})
+	if got, want := rules.Destinations(), []string{"a/b/c", "work/invoices"}; !slices.Equal(got[:2], want) || len(got) != 3 {
+		t.Errorf("Destinations() = %v", got)
+	}
+}
+
+func TestEmptyConfigHasNoRules(t *testing.T) {
+	for _, content := range []string{"", "# only a comment\n", "---\n"} {
+		if rules := mustParse(t, content); len(rules) != 0 {
+			t.Errorf("%q: got %v, want no rules", content, rules)
 		}
 	}
 }
 
-func TestDestinationsNested(t *testing.T) {
-	cfg := writeConf(t, "a:\n  b: .x .y\n  c: .z\n")
-	got := cfg.Destinations()
-	if len(got) != 2 || got[0] != "a/b" || got[1] != "a/c" {
-		t.Errorf("Destinations() = %v, want [a/b a/c]", got)
+func TestInvalidConfigReportsLine(t *testing.T) {
+	for name, tc := range map[string]struct{ content, want string }{
+		"syntax":            {"a: .x\nb: [.y\n", "line "},
+		"tab indent":        {"a:\n\tb: .x\n", "line 2"},
+		"old format":        {".pdf = docs/pdf\n", "line 1"},
+		"duplicate key":     {"a: .x\na: .y\n", "line 2: duplicate"},
+		"parent path":       {"a: .x\n../out: .y\n", "line 2: invalid location"},
+		"nested parent":     {"a:\n  ..: .y\n", "line 2: invalid location"},
+		"absolute path":     {"/abs: .y\n", "line 1: invalid location"},
+		"empty name":        {"'': .y\n", "line 1: folder name"},
+		"map inside list":   {"a:\n  - b: .x\n", "line 2: a: expected extensions"},
+		"children of rules": {"a: .x\n  b: .y\n", "line "},
+		"cyclic alias":      {"a: &x\n  b: *x\n", "line 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rules, err := parseRules([]byte(tc.content))
+			if err == nil {
+				t.Fatalf("got rules %v, want an error", rules)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestInitConfigCreatesDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	cfg, err := InitConfig()
+	if err != nil {
+		t.Fatalf("InitConfig: %v", err)
+	}
+	if !fileExists(filepath.Join(home, ".config", "dotd", "dotd.yaml")) {
+		t.Fatal("dotd.yaml was not created")
+	}
+	rules, err := cfg.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLocations(t, rules, map[string]string{".pdf": "docs/pdf"})
+	if buf.Len() != 0 {
+		t.Errorf("unexpected log output: %s", buf.String())
+	}
+}
+
+func TestInitConfigWarnsAboutOldFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	touch(t, filepath.Join(home, ".config", "dotd", "dotd.conf"))
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	for range 2 {
+		if _, err := InitConfig(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(buf.String(), "no longer read"); n != 1 {
+		t.Errorf("warned %d times, want 1:\n%s", n, buf.String())
 	}
 }
 
@@ -202,10 +176,10 @@ func TestConfigErrorLoggedOncePerState(t *testing.T) {
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
 
-	p := filepath.Join(t.TempDir(), "dotd.conf")
+	p := filepath.Join(t.TempDir(), "dotd.yaml")
 	cfg := NewConfigForPath(p)
-	for i := 0; i < 3; i++ {
-		cfg.LocationFor(".pdf")
+	for range 3 {
+		cfg.loadLogged()
 	}
 	if n := strings.Count(buf.String(), "no files will be moved"); n != 1 {
 		t.Fatalf("broken config logged %d times, want 1:\n%s", n, buf.String())
@@ -214,16 +188,9 @@ func TestConfigErrorLoggedOncePerState(t *testing.T) {
 	if err := os.WriteFile(p, []byte("docs: .pdf\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg.LocationFor(".pdf")
-	cfg.LocationFor(".pdf")
-	if n := strings.Count(buf.String(), "readable again"); n != 1 {
+	cfg.loadLogged()
+	cfg.loadLogged()
+	if n := strings.Count(buf.String(), "fixed\n"); n != 1 {
 		t.Fatalf("recovery logged %d times, want 1:\n%s", n, buf.String())
-	}
-}
-
-func TestLegacyFormatIsIgnored(t *testing.T) {
-	cfg := writeConf(t, ".pdf = docs/pdf\n")
-	if got, ok := cfg.LocationFor(".pdf"); ok {
-		t.Errorf("legacy line produced a rule: %q", got)
 	}
 }

@@ -44,12 +44,6 @@ type Tracker struct {
 	modsAtLastScan map[string]time.Time
 	dests          []string
 	minAge         time.Duration
-	locs           map[string]location
-}
-
-type location struct {
-	dir string
-	ok  bool
 }
 
 func NewTracker(root string, cfg *Config) *Tracker {
@@ -59,7 +53,6 @@ func NewTracker(root string, cfg *Config) *Tracker {
 		pending:        make(map[string]fileState),
 		modsAtLastScan: make(map[string]time.Time),
 		minAge:         minFileAge,
-		locs:           make(map[string]location),
 	}
 }
 
@@ -77,7 +70,7 @@ func (t *Tracker) Poll() {
 			cur[p] = info.ModTime()
 		}
 	}
-	if len(t.pending) == 0 && sameMods(cur, t.modsAtLastScan) {
+	if len(t.pending) == 0 && !t.cfg.broken && sameMods(cur, t.modsAtLastScan) {
 		return
 	}
 	t.modsAtLastScan = cur
@@ -97,13 +90,17 @@ func sameMods(a, b map[string]time.Time) bool {
 }
 
 func (t *Tracker) Scan() {
-	clear(t.locs)
-	t.rememberDests(t.cfg.Destinations())
+	rules, err := t.cfg.loadLogged()
+	if err != nil {
+		clear(t.pending)
+		return
+	}
+	t.rememberDests(rules.Destinations())
 
 	seen := make(map[string]bool)
-	t.scanDir(t.root, "", seen)
+	t.scanDir(rules, t.root, "", seen)
 	for _, d := range t.dests {
-		t.scanDir(filepath.Join(t.root, d), d, seen)
+		t.scanDir(rules, filepath.Join(t.root, d), d, seen)
 	}
 
 	for p := range t.pending {
@@ -121,7 +118,7 @@ func (t *Tracker) rememberDests(ds []string) {
 	}
 }
 
-func (t *Tracker) scanDir(dir, home string, seen map[string]bool) {
+func (t *Tracker) scanDir(rules Rules, dir, home string, seen map[string]bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if home == "" || !errors.Is(err, fs.ErrNotExist) {
@@ -140,7 +137,7 @@ func (t *Tracker) scanDir(dir, home string, seen map[string]bool) {
 		if partialExts[ext] {
 			continue
 		}
-		loc, ok := t.locationFor(ext)
+		loc, ok := rules.LocationFor(ext)
 		if !ok || (home != "" && loc == home) {
 			continue
 		}
@@ -172,15 +169,6 @@ func (t *Tracker) scanDir(dir, home string, seen map[string]bool) {
 		delete(t.pending, path)
 		delete(seen, path)
 	}
-}
-
-func (t *Tracker) locationFor(ext string) (string, bool) {
-	if l, ok := t.locs[ext]; ok {
-		return l.dir, l.ok
-	}
-	dir, ok := t.cfg.LocationFor(ext)
-	t.locs[ext] = location{dir, ok}
-	return dir, ok
 }
 
 func (t *Tracker) move(src, dir string) (string, error) {

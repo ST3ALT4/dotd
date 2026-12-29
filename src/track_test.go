@@ -9,7 +9,7 @@ import (
 
 func minimalCfg(t *testing.T) *Config {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "dotd.conf")
+	p := filepath.Join(t.TempDir(), "dotd.yaml")
 	if err := os.WriteFile(p, []byte("docs/pdf: .pdf\nimages/png: .png\n"), 0o644); err != nil {
 		t.Fatalf("write minimalCfg: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestScan_LeavesNoRuleFileInDestFolder(t *testing.T) {
 
 func TestScan_ReloadMovesFilesAfterRuleEdit(t *testing.T) {
 	root := t.TempDir()
-	p := filepath.Join(t.TempDir(), "dotd.conf")
+	p := filepath.Join(t.TempDir(), "dotd.yaml")
 	if err := os.WriteFile(p, []byte("docs/pdf: .pdf\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -396,5 +396,29 @@ func TestMove_NeverReplacesExistingFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "a.pdf")); err == nil {
 		t.Error("source should be gone after the move")
+	}
+}
+
+func TestPoll_ResumesWhenBrokenConfigIsFixed(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(t.TempDir(), "dotd.yaml")
+	if err := os.WriteFile(p, []byte("docs: [.pdf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "a.pdf"))
+	tracker := newTestTracker(root, NewConfigForPath(p))
+	tracker.Poll()
+	tracker.Poll()
+	if !exists(filepath.Join(root, "a.pdf")) {
+		t.Fatal("file moved while the config was broken")
+	}
+
+	if err := os.WriteFile(p, []byte("docs: [.pdf]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tracker.Poll()
+	tracker.Poll()
+	if !exists(filepath.Join(root, "docs", "a.pdf")) {
+		t.Error("file not moved after the config was fixed")
 	}
 }

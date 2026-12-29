@@ -302,6 +302,13 @@ func Reload() error {
 	if !ok {
 		return errors.New("dotd is not running")
 	}
+	_, file, err := configPath()
+	if err != nil {
+		return err
+	}
+	if _, err := NewConfigForPath(file).Load(); err != nil {
+		return fmt.Errorf("config error: %w", err)
+	}
 	if err := syscall.Kill(pid, syscall.SIGHUP); err != nil {
 		return fmt.Errorf("signalling pid %d: %w", pid, err)
 	}

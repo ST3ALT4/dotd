@@ -21,7 +21,7 @@ Make sure `~/.local/bin` is in your `PATH`.
 ```bash
 dotd start       # start in the background
 dotd stop        # stop it
-dotd reload      # rescan ~/Downloads against dotd.conf
+dotd reload      # rescan ~/Downloads against dotd.yaml
 dotd status      # is it running? does it start on boot?
 dotd install     # start on boot and start now
 dotd uninstall   # remove start on boot
@@ -32,7 +32,7 @@ To have it start automatically when your system boots, run `dotd install` once.
 
 ## Configuration
 
-On first run, dotd creates `~/.config/dotd/dotd.conf` with a categorized set of defaults. The file is nested: a key with no value is a folder, and a key followed by extensions is a leaf. Files with those extensions go to the folder formed by the keys above, inside `~/Downloads`.
+On first run, dotd creates `~/.config/dotd/dotd.yaml` with a categorized set of defaults. It is a YAML file: keys are nested folders inside `~/Downloads`, and the innermost key lists the extensions that go there.
 
 ```yaml
 docs:
@@ -48,10 +48,8 @@ video:
 
 The default tree covers `docs`, `images`, `audio`, `video`, `archives`, `installers`, `web` and `code`. Open the file to see every extension.
 
-- Extensions can be separated by spaces or commas, with or without a leading dot, in any case.
-- `#` starts a comment. Indent with spaces, not tabs.
+- Extensions can be separated by spaces or commas, or written as a YAML list (`word: [.doc, .docx]`). The leading dot is optional and case does not matter.
 - `docs/pdf: .pdf` also works as shorthand for a nested path.
-- The old `.pdf = docs/pdf` line format is no longer read. Rewrite those rules as `docs/pdf: .pdf`.
 - Paths must stay inside `~/Downloads` (no absolute paths, no `..`).
 - The first matching rule wins, so put overrides above the generic ones.
 
@@ -61,16 +59,26 @@ Edit the file to add your own, then run `dotd reload` to rescan `~/Downloads` im
 dotd reload
 ```
 
-Existing config files are never rewritten. To adopt the newer defaults, rename `~/.config/dotd/dotd.conf` and restart dotd.
+If the file has a mistake, no files are moved until it is fixed. `dotd reload` prints the error with its line number, and it is also written to the log.
+
+**Upgrading from `dotd.conf`:** that file is no longer read. Rename it before starting the new version:
+
+```bash
+mv ~/.config/dotd/dotd.conf ~/.config/dotd/dotd.yaml
+```
+
+Most files work unchanged, but lines that used to be skipped silently (such as duplicate keys or invalid paths) are now errors.
+
+Existing config files are never rewritten. To adopt the newer defaults, rename `~/.config/dotd/dotd.yaml` and restart dotd.
 
 ## How it works
 
-- dotd checks the modified time of `~/Downloads` and of each destination folder in `dotd.conf`, and only scans when something changed.
+- dotd checks the modified time of `~/Downloads` and of each destination folder in `dotd.yaml`, and only scans when something changed.
 - A file is moved only after its size has stopped changing and it has not been modified for 5 seconds, so downloads in progress are left alone.
 - Unfinished browser downloads (`.crdownload`, `.part`, `.tmp`) are ignored.
 - If a file with the same name already exists, the new one is renamed, like `report (1).pdf`. An existing file is never overwritten.
-- If `dotd.conf` becomes unreadable, nothing is moved and the log says so once (and again when it recovers).
-- Files directly in `~/Downloads` are moved. Destination folders named in `dotd.conf` are also checked: a file whose extension maps to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
+- If `dotd.yaml` is unreadable or invalid, nothing is moved and the log says so once (and again when it is fixed).
+- Files directly in `~/Downloads` are moved. Destination folders named in `dotd.yaml` are also checked: a file whose extension maps to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
 - After editing rules, `dotd reload` rechecks everything, including folders you removed from the config.
 
 ## Logs
