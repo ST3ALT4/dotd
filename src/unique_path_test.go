@@ -110,3 +110,21 @@ func TestMove_NameTooLongForDuplicateFails(t *testing.T) {
 		t.Error("the original file was lost")
 	}
 }
+
+func TestOriginalName(t *testing.T) {
+	for _, tc := range []struct{ template, duplicate, want string }{
+		{builtinDuplicateName, "scan-0001 (1).pdf", "scan-0001.pdf"},
+		{builtinDuplicateName, "backup.tar (12).gz", "backup.tar.gz"},
+		{builtinDuplicateName, "README (1)", "README"},
+		{builtinDuplicateName, "report.pdf", ""},
+		{"{name}_{n}{ext}", "a_b_2.pdf", "a_b.pdf"},
+		{"{date} {name}-{n}{ext}", "2026-12-29 a-1.pdf", "a.pdf"},
+		{"{name}.{n}{ext}", "a.3.pdf", "a.pdf"},
+		{"{date}-{n}{ext}", "2026-12-29-1.pdf", ""},
+	} {
+		got, ok := originalName(tc.template, tc.duplicate)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("originalName(%q, %q) = %q, %v, want %q", tc.template, tc.duplicate, got, ok, tc.want)
+		}
+	}
+}

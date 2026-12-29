@@ -165,7 +165,7 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 			inPlace = sameDir(loc, dir)
 			alreadyInPlace[loc] = inPlace
 		}
-		if inPlace {
+		if inPlace || isDuplicateInPlace(parsed, name, dir) {
 			continue
 		}
 
@@ -206,6 +206,12 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 		delete(t.pending, path)
 		delete(seen, path)
 	}
+}
+
+func isDuplicateInPlace(parsed ParsedConfig, name, dir string) bool {
+	return slices.ContainsFunc(parsed.TargetsOfOriginal(name), func(target string) bool {
+		return sameDir(target, dir)
+	})
 }
 
 func hasDownloadCompanion(path string) bool {

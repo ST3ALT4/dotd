@@ -47,6 +47,26 @@ func duplicateName(template, fileName string, n int, date time.Time) string {
 	).Replace(template)
 }
 
+var placeholderMatchers = strings.NewReplacer(
+	regexp.QuoteMeta("{name}"), `(.+)`,
+	regexp.QuoteMeta("{n}"), `\d+`,
+	regexp.QuoteMeta("{date}"), `\d{4}-\d{2}-\d{2}`,
+	regexp.QuoteMeta("{ext}"), `(\.[^.]*)?`,
+)
+
+func originalName(template, duplicate string) (string, bool) {
+	if !strings.Contains(template, "{name}") {
+		return "", false
+	}
+	pattern := placeholderMatchers.Replace(regexp.QuoteMeta(template))
+	groups := regexp.MustCompile(`(?s)\A` + pattern + `\z`).FindStringSubmatch(duplicate)
+	if groups == nil {
+		return "", false
+	}
+	name, ext := groups[1], groups[len(groups)-1]
+	return name + ext, true
+}
+
 func uniquePath(dir, name, template string) string {
 	dest := filepath.Join(dir, name)
 	for n := 1; ; n++ {

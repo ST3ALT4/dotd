@@ -781,3 +781,27 @@ func TestRemoveIfUnchanged_KeepsReplacedFile(t *testing.T) {
 		t.Error("the replacement file was deleted")
 	}
 }
+
+func TestScan_DuplicateStaysWithItsOriginal(t *testing.T) {
+	const rules = "scans: ['scan-????.pdf']\ntars: ['*.tar.gz']\npdf: .pdf\ngz: .gz\n"
+	for options, want := range map[string][]string{
+		"": {"scans/scan-0001 (1).pdf", "tars/a.tar (1).gz"},
+		".dotd: {duplicate_name: {.pdf: '{name}_{n}{ext}'}}\n": {"scans/scan-0001_1.pdf", "tars/a.tar (1).gz"},
+	} {
+		root := t.TempDir()
+		for _, name := range []string{"scan-0001.pdf", "a.tar.gz"} {
+			touch(t, filepath.Join(root, name))
+		}
+		touch(t, filepath.Join(root, "scans", "scan-0001.pdf"))
+		touch(t, filepath.Join(root, "tars", "a.tar.gz"))
+		tracker := trackerWithConf(t, root, options+rules)
+		for range 5 {
+			tracker.Scan()
+		}
+		for _, path := range want {
+			if !exists(filepath.Join(root, path)) {
+				t.Errorf("options %q: missing %s", options, path)
+			}
+		}
+	}
+}

@@ -45,6 +45,24 @@ func (c ParsedConfig) DuplicateNameFor(fileName string) string {
 	return builtinDuplicateName
 }
 
+func (c ParsedConfig) TargetsOfOriginal(duplicate string) []string {
+	templates := []string{c.DuplicateNameFor("")}
+	for _, rule := range c.DuplicateNames {
+		templates = append(templates, rule.Target)
+	}
+	var targets []string
+	for _, template := range templates {
+		original, ok := originalName(template, duplicate)
+		if !ok || c.DuplicateNameFor(original) != template {
+			continue
+		}
+		if target, ok := c.Folders.TargetFor(original); ok {
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
 type Config struct {
 	path   string
 	broken bool

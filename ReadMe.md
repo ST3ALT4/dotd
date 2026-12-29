@@ -150,6 +150,8 @@ When the name is already taken, the incoming file gets a new name and the existi
 | `{date}` | the day the file is moved |
 | `{ext}` | the extension with its dot (required, at the end) |
 
+A renamed file stays in the folder chosen for its original name, even if the new name no longer matches the pattern.
+
 Types you don't list use `default`. Without this section, dotd uses `{name} ({n}){ext}` for everything.
 
 For a real folder called `.dotd` directly in `~/Downloads`, write `./.dotd`.
