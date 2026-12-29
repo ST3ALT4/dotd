@@ -122,6 +122,7 @@ func TestScan_SkipsPartialExtensions(t *testing.T) {
 		"download.opdownload",
 		"download.partial",
 		"download.tmp",
+		"download.aria2",
 	}
 	for _, name := range partials {
 		touch(t, filepath.Join(root, name))
@@ -658,5 +659,69 @@ func TestScan_SortsDestFoldersWhenDownloadsIsALink(t *testing.T) {
 	tracker.Scan()
 	if !exists(filepath.Join(root, "images/png", "x.png")) {
 		t.Error("x.png should have moved to images/png")
+	}
+}
+
+func TestScan_WaitsForDownloadCompanion(t *testing.T) {
+	for _, ext := range companionExts {
+		root := t.TempDir()
+		src := filepath.Join(root, "a.pdf")
+		touch(t, src)
+		touch(t, src+ext)
+		tracker := newTestTracker(root, minimalCfg(t))
+		tracker.Scan()
+		tracker.Scan()
+		if !exists(src) {
+			t.Fatalf("a.pdf was moved while a.pdf%s existed", ext)
+		}
+
+		if err := os.Remove(src + ext); err != nil {
+			t.Fatal(err)
+		}
+		tracker.Scan()
+		tracker.Scan()
+		if !exists(filepath.Join(root, "docs/pdf", "a.pdf")) {
+			t.Errorf("a.pdf was not moved after a.pdf%s was gone", ext)
+		}
+	}
+}
+
+func TestPoll_MovesEmptyFileOnceItHasContent(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "a.pdf")
+	if err := os.WriteFile(src, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newTestTracker(root, minimalCfg(t))
+	for range 3 {
+		tracker.Poll()
+	}
+	if !exists(src) {
+		t.Fatal("an empty file was moved")
+	}
+
+	touch(t, src)
+	tracker.Poll()
+	tracker.Poll()
+	if !exists(filepath.Join(root, "docs/pdf", "a.pdf")) {
+		t.Error("a.pdf was not moved after its content arrived")
+	}
+}
+
+func TestScan_StopsWatchingOldEmptyFile(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "a.pdf")
+	if err := os.WriteFile(src, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * emptyFileWatchPeriod)
+	if err := os.Chtimes(src, old, old); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newTestTracker(root, minimalCfg(t))
+	tracker.Scan()
+	tracker.Scan()
+	if !exists(src) || len(tracker.pending) != 0 {
+		t.Errorf("still there: %v, pending: %v", exists(src), tracker.pending)
 	}
 }

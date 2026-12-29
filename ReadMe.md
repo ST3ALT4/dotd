@@ -179,7 +179,8 @@ dotd never changes an existing config. To get the current defaults, rename your 
 - Every 2 seconds dotd checks whether `~/Downloads` itself has changed. Only then does it scan `~/Downloads` and the destination folders inside it.
 - A change inside a destination folder does not start a scan. It is picked up at the next change in `~/Downloads`, or when you run `dotd reload`, which always scans everything.
 - A file is moved once it is unchanged between two scans and at least 5 seconds old.
-- Hidden files, links and unfinished downloads (`.crdownload`, `.part`, `.download`, `.opdownload`, `.partial`, `.tmp`) are never moved.
+- Hidden files, links and unfinished downloads (`.crdownload`, `.part`, `.download`, `.opdownload`, `.partial`, `.tmp`, `.aria2`) are never moved.
+- A file waits while its `.part` or `.aria2` file is next to it. Empty files are not moved, because browsers use them to reserve a name.
 - Destination folders inside `~/Downloads` are sorted too: a `.png` in `docs/pdf` moves to its own folder. Other subfolders are not touched.
 - When moving to another drive, the original is deleted only after the copy is complete.
 - Stopping dotd cancels a copy that is in progress. The original stays, and the copy starts again the next time dotd runs.

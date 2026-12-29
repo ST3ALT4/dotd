@@ -22,7 +22,10 @@ var partialExts = map[string]bool{
 	".opdownload": true,
 	".partial":    true,
 	".tmp":        true,
+	".aria2":      true,
 }
+
+var companionExts = []string{".part", ".aria2"}
 
 func DownloadsDir() (string, error) {
 	home, err := os.UserHomeDir()
@@ -32,7 +35,10 @@ func DownloadsDir() (string, error) {
 	return filepath.Join(home, "Downloads"), nil
 }
 
-const minFileAge = 5 * time.Second
+const (
+	minFileAge           = 5 * time.Second
+	emptyFileWatchPeriod = time.Hour
+)
 
 type fileState struct {
 	size    int64
@@ -167,6 +173,13 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 		}
 
 		path := filepath.Join(dir, name)
+		if hasDownloadCompanion(path) {
+			continue
+		}
+		isEmpty := info.Size() == 0
+		if isEmpty && !isYoungerThan(info, emptyFileWatchPeriod) {
+			continue
+		}
 		seen[path] = true
 		cur := fileState{size: info.Size(), modNano: info.ModTime().UnixNano()}
 
@@ -174,7 +187,7 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 			t.pending[path] = cur
 			continue
 		}
-		if age := time.Since(info.ModTime()); age >= 0 && age < t.minAge {
+		if isEmpty || isYoungerThan(info, t.minAge) {
 			continue
 		}
 
@@ -188,6 +201,18 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 		delete(t.pending, path)
 		delete(seen, path)
 	}
+}
+
+func hasDownloadCompanion(path string) bool {
+	return slices.ContainsFunc(companionExts, func(ext string) bool {
+		_, err := os.Lstat(path + ext)
+		return err == nil
+	})
+}
+
+func isYoungerThan(info fs.FileInfo, limit time.Duration) bool {
+	age := time.Since(info.ModTime())
+	return age >= 0 && age < limit
 }
 
 func (t *Tracker) move(src, dir, template string) (string, error) {
