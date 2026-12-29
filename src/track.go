@@ -27,6 +27,8 @@ var partialExts = map[string]bool{
 
 var companionExts = []string{".part", ".aria2"}
 
+var errStillBeingWritten = errors.New("file is still being written")
+
 func DownloadsDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -192,6 +194,9 @@ func (t *Tracker) scanDir(parsed ParsedConfig, dir string, seen map[string]bool)
 		}
 
 		dest, err := t.move(path, loc, parsed.DuplicateNameFor(name))
+		if errors.Is(err, errStillBeingWritten) {
+			continue
+		}
 		if err != nil {
 			log.Printf("move %s: %v", path, err)
 			delete(t.pending, path)
@@ -258,7 +263,20 @@ func renameWithoutReplacing(src, dir, name, template string) (string, error) {
 }
 
 func (t *Tracker) moveAcrossFilesystems(src, dir, name, template string) (string, error) {
-	tmp, err := copyToTemp(t.ctx, src, dir)
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	original, err := in.Stat()
+	if err != nil {
+		return "", err
+	}
+	if isOpenForWriting(in) {
+		return "", errStillBeingWritten
+	}
+
+	tmp, err := copyToTemp(t.ctx, in, original, dir)
 	if err != nil {
 		return "", err
 	}
@@ -268,24 +286,36 @@ func (t *Tracker) moveAcrossFilesystems(src, dir, name, template string) (string
 		return "", err
 	}
 	syncDir(dir)
-	if err := os.Remove(src); err != nil {
+	if err := removeIfUnchanged(src, in, original); err != nil {
 		_ = os.Remove(dest)
 		return "", err
 	}
 	return dest, nil
 }
 
-func copyToTemp(ctx context.Context, src, dir string) (tmpPath string, err error) {
-	in, err := os.Open(src)
+func removeIfUnchanged(src string, opened *os.File, original fs.FileInfo) error {
+	current, err := os.Lstat(src)
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer in.Close()
-	before, err := in.Stat()
-	if err != nil {
-		return "", err
+	unchanged := os.SameFile(original, current) &&
+		original.Size() == current.Size() &&
+		original.ModTime().Equal(current.ModTime())
+	if !unchanged || isOpenForWriting(opened) {
+		return errStillBeingWritten
 	}
+	return os.Remove(src)
+}
 
+func isOpenForWriting(f *os.File) bool {
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_SETLEASE, syscall.F_RDLCK)
+	if errno == 0 {
+		_, _, _ = syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_SETLEASE, syscall.F_UNLCK)
+	}
+	return errno == syscall.EAGAIN
+}
+
+func copyToTemp(ctx context.Context, in io.Reader, original fs.FileInfo, dir string) (tmpPath string, err error) {
 	tmp, err := os.CreateTemp(dir, ".dotd-*")
 	if err != nil {
 		return "", err
@@ -300,16 +330,8 @@ func copyToTemp(ctx context.Context, src, dir string) (tmpPath string, err error
 	if _, err := io.Copy(tmp, cancellableReader{ctx, in}); err != nil {
 		return "", err
 	}
-	after, err := os.Stat(src)
-	if err != nil {
-		return "", err
-	}
-	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
-		return "", errors.New("file changed while it was being copied")
-	}
-
-	_ = tmp.Chmod(before.Mode().Perm())
-	_ = os.Chtimes(tmp.Name(), time.Time{}, before.ModTime())
+	_ = tmp.Chmod(original.Mode().Perm())
+	_ = os.Chtimes(tmp.Name(), time.Time{}, original.ModTime())
 
 	if err := tmp.Sync(); err != nil {
 		return "", err

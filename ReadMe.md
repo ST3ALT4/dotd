@@ -182,7 +182,7 @@ dotd never changes an existing config. To get the current defaults, rename your 
 - Hidden files, links and unfinished downloads (`.crdownload`, `.part`, `.download`, `.opdownload`, `.partial`, `.tmp`, `.aria2`) are never moved.
 - A file waits while its `.part` or `.aria2` file is next to it. Empty files are not moved, because browsers use them to reserve a name.
 - Destination folders inside `~/Downloads` are sorted too: a `.png` in `docs/pdf` moves to its own folder. Other subfolders are not touched.
-- When moving to another drive, the original is deleted only after the copy is complete.
+- When moving to another drive, a file waits until no program has it open for writing. The original is deleted only after the copy is complete and only if it has not changed in the meantime.
 - Stopping dotd cancels a copy that is in progress. The original stays, and the copy starts again the next time dotd runs.
 
 ## Troubleshooting

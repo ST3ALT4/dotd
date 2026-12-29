@@ -725,3 +725,59 @@ func TestScan_StopsWatchingOldEmptyFile(t *testing.T) {
 		t.Errorf("still there: %v, pending: %v", exists(src), tracker.pending)
 	}
 }
+
+func TestPoll_WaitsForOpenWriterBeforeMovingToAnotherDrive(t *testing.T) {
+	root := t.TempDir()
+	dir := dirOnOtherFilesystem(t, root)
+	src := filepath.Join(root, "big.iso")
+	writer, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	writer.WriteString("part1")
+	tracker := trackerWithConf(t, root, dir+": .iso\n")
+	for range 3 {
+		tracker.Poll()
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 || !exists(src) {
+		t.Fatalf("stalled download was touched: source kept %v, copies %v", exists(src), entries)
+	}
+
+	writer.WriteString("part2")
+	writer.Close()
+	tracker.Poll()
+	tracker.Poll()
+	if b, _ := os.ReadFile(filepath.Join(dir, "big.iso")); string(b) != "part1part2" {
+		t.Errorf("moved content = %q, want the whole download", b)
+	}
+}
+
+func TestRemoveIfUnchanged_KeepsReplacedFile(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.iso")
+	touch(t, src)
+	opened, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	original, err := opened.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	replacement := src + ".new"
+	touch(t, replacement)
+	if err := errors.Join(
+		os.Chtimes(replacement, original.ModTime(), original.ModTime()),
+		os.Rename(replacement, src),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeIfUnchanged(src, opened, original); !errors.Is(err, errStillBeingWritten) {
+		t.Errorf("err = %v, want errStillBeingWritten", err)
+	}
+	if !exists(src) {
+		t.Error("the replacement file was deleted")
+	}
+}
