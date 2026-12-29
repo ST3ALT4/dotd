@@ -208,7 +208,7 @@ func Run() error {
 
 	log.Printf("dotd started (pid %d), watching %s", os.Getpid(), root)
 
-	t := NewTracker(root, cfg)
+	t := NewTracker(ctx, root, cfg)
 	t.Poll()
 	debug.FreeOSMemory()
 
@@ -306,7 +306,11 @@ func Reload() error {
 	if err != nil {
 		return err
 	}
-	if _, err := NewConfigForPath(file).Load(); err != nil {
+	root, err := DownloadsDir()
+	if err != nil {
+		return err
+	}
+	if _, err := NewConfigForPath(file).Load(root); err != nil {
 		return fmt.Errorf("config error: %w", err)
 	}
 	if err := syscall.Kill(pid, syscall.SIGHUP); err != nil {

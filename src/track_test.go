@@ -1,8 +1,11 @@
 package src
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -17,7 +20,7 @@ func minimalCfg(t *testing.T) *Config {
 }
 
 func newTestTracker(root string, cfg *Config) *Tracker {
-	tr := NewTracker(root, cfg)
+	tr := NewTracker(context.Background(), root, cfg)
 	tr.minAge = 0
 	return tr
 }
@@ -356,7 +359,7 @@ func TestScan_WaitsForMinAge(t *testing.T) {
 	cfg := minimalCfg(t)
 	touch(t, filepath.Join(root, "new.pdf"))
 
-	tracker := NewTracker(root, cfg)
+	tracker := NewTracker(t.Context(), root, cfg)
 	tracker.Scan()
 	tracker.Scan()
 	if _, err := os.Stat(filepath.Join(root, "new.pdf")); err != nil {
@@ -420,5 +423,152 @@ func TestPoll_ResumesWhenBrokenConfigIsFixed(t *testing.T) {
 	tracker.Poll()
 	if !exists(filepath.Join(root, "docs", "a.pdf")) {
 		t.Error("file not moved after the config was fixed")
+	}
+}
+
+func trackerWithConf(t *testing.T, root, conf string) *Tracker {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "dotd.yaml")
+	if err := os.WriteFile(p, []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return newTestTracker(root, NewConfigForPath(p))
+}
+
+func TestScan_NamePatternMovesOutsideDownloads(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "Downloads")
+	touch(t, filepath.Join(root, "ACME Invoice 7.pdf"))
+	touch(t, filepath.Join(root, "manual.pdf"))
+	tracker := trackerWithConf(t, root, "docs: .pdf\n~/Documents/invoices: ['*invoice*.pdf']\n")
+	tracker.Scan()
+	tracker.Scan()
+
+	if !exists(filepath.Join(home, "Documents", "invoices", "ACME Invoice 7.pdf")) {
+		t.Error("invoice was not moved to ~/Documents/invoices")
+	}
+	if !exists(filepath.Join(root, "docs", "manual.pdf")) {
+		t.Error("manual.pdf was not moved to docs")
+	}
+}
+
+func TestScan_NeverTouchesFilesInOutsideFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "Downloads")
+	touch(t, filepath.Join(root, "a.pdf"))
+	personal := filepath.Join(home, "Documents", "photo.png")
+	touch(t, personal)
+	tracker := trackerWithConf(t, root, "~/Documents: .pdf\nimages: .png\n")
+	for range 4 {
+		tracker.Scan()
+	}
+	if !exists(personal) {
+		t.Error("a personal file was moved out of ~/Documents")
+	}
+}
+
+func TestScan_DestinationLinkedToDownloadsIsLeftAlone(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "a.pdf"))
+	tracker := trackerWithConf(t, root, link+": .pdf\n")
+	for range 4 {
+		tracker.Scan()
+	}
+	if !exists(filepath.Join(root, "a.pdf")) {
+		t.Error("file was renamed although it is already in its destination")
+	}
+}
+
+func TestMove_MissingDriveIsNotCreated(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root, drives := t.TempDir(), t.TempDir()
+	src := filepath.Join(root, "film.mkv")
+	touch(t, src)
+	tracker := newTestTracker(root, minimalCfg(t))
+
+	if _, err := tracker.move(src, filepath.Join(drives, "usb", "movies")); err == nil {
+		t.Error("expected an error for a missing drive")
+	}
+	if exists(filepath.Join(drives, "usb")) || !exists(src) {
+		t.Error("the drive folder was created or the file was lost")
+	}
+	if _, err := tracker.move(src, filepath.Join(drives, "movies")); err != nil {
+		t.Errorf("parent exists, so the move should work: %v", err)
+	}
+}
+
+func dirOnOtherFilesystem(t *testing.T, root string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "dotd-test-*")
+	if err != nil {
+		t.Skipf("no second filesystem: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	probe := filepath.Join(root, ".probe")
+	touch(t, probe)
+	defer os.Remove(probe)
+	if err := os.Rename(probe, filepath.Join(dir, ".probe")); !errors.Is(err, syscall.EXDEV) {
+		t.Skip("/dev/shm is on the same filesystem as the temp folder")
+	}
+	return dir
+}
+
+func TestMove_AcrossFilesystems(t *testing.T) {
+	root := t.TempDir()
+	dir := dirOnOtherFilesystem(t, root)
+	src := filepath.Join(root, "a.sh")
+	touch(t, src)
+	modTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := errors.Join(os.Chmod(src, 0o750), os.Chtimes(src, modTime, modTime)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.sh"), []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest, err := newTestTracker(root, minimalCfg(t)).move(src, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(dest) != "a (1).sh" || exists(src) {
+		t.Errorf("dest = %s, source still there: %v", dest, exists(src))
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "data" {
+		t.Errorf("copied content = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.sh")); string(b) != "original" {
+		t.Error("existing file was overwritten")
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o750 || !info.ModTime().Equal(modTime) {
+		t.Errorf("mode %v, mtime %v were not preserved", info.Mode(), info.ModTime())
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Errorf("leftover files: %v", entries)
+	}
+}
+
+func TestMove_StopDuringCopyKeepsOriginal(t *testing.T) {
+	root := t.TempDir()
+	dir := dirOnOtherFilesystem(t, root)
+	src := filepath.Join(root, "big.iso")
+	touch(t, src)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := NewTracker(ctx, root, minimalCfg(t)).move(src, dir); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 || !exists(src) {
+		t.Errorf("source kept: %v, leftovers: %v", exists(src), entries)
 	}
 }

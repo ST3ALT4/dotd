@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,8 +22,9 @@ const (
 )
 
 type Rule struct {
-	Extension string
-	Location  string
+	Extension   string
+	NamePattern string
+	Location    string
 }
 
 type Rules []Rule
@@ -43,7 +45,13 @@ const defaultConf = `# dotd configuration.
 # work:
 #   word: .doc .docx
 #   word: [.doc, .docx]
-# The first matching rule wins.
+#
+# Files can also be matched by name, using * and ? as wildcards. Folders that
+# start with ~/ or / are outside Downloads:
+#   ~/Documents/invoices: ["*invoice*.pdf", "*receipt*"]
+#   ~/Pictures/screenshots: ["Screenshot*"]
+#
+# Name patterns win over extensions. Otherwise the first matching rule wins.
 docs:
   pdf: .pdf
   word: .doc .docx .odt .rtf
@@ -102,13 +110,25 @@ func writeDefaultConfig(path string) error {
 	return nil
 }
 
-func validateLocation(loc string) (string, error) {
-	loc = filepath.Clean(strings.TrimSpace(loc))
-	if loc == "." || filepath.IsAbs(loc) || loc == ".." ||
-		strings.HasPrefix(loc, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("invalid location %q (must be a relative path inside the root)", loc)
+func resolveFolder(name, parent, root string) (string, error) {
+	if slices.Contains(strings.Split(name, "/"), "..") {
+		return "", fmt.Errorf("invalid folder %q: `..` is not allowed", name)
 	}
-	return loc, nil
+	isTopLevel := parent == ""
+	switch {
+	case !isTopLevel:
+		return filepath.Join(parent, name), nil
+	case name == "~" || strings.HasPrefix(name, "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("finding home directory: %w", err)
+		}
+		return filepath.Join(home, name[1:]), nil
+	case filepath.IsAbs(name):
+		return filepath.Clean(name), nil
+	default:
+		return filepath.Join(root, name), nil
+	}
 }
 
 func normalizeExt(ext string) string {
@@ -122,30 +142,42 @@ func normalizeExt(ext string) string {
 	return ext
 }
 
-func parseRules(data []byte) (Rules, error) {
+func parseRules(data []byte, root string) (Rules, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
+		if isUnquotedPatternError(err) {
+			return nil, fmt.Errorf("%w (patterns starting with * need quotes, like \"*invoice*\")", err)
+		}
 		return nil, err
 	}
 	if len(doc.Content) == 0 || isNull(doc.Content[0]) {
 		return nil, nil
 	}
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("line %d: expected `folder: extensions`", root.Line)
+	top := doc.Content[0]
+	if top.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("line %d: expected `folder: extensions`", top.Line)
 	}
-	var rules Rules
-	if err := rules.addFolder(root, ""); err != nil {
+	p := ruleParser{root: filepath.Clean(root)}
+	if err := p.addFolder(top, ""); err != nil {
 		return nil, err
 	}
-	return rules, nil
+	return p.rules, nil
+}
+
+func isUnquotedPatternError(err error) bool {
+	return strings.Contains(err.Error(), "anchor") || strings.Contains(err.Error(), "alphabetic or numeric")
+}
+
+type ruleParser struct {
+	root  string
+	rules Rules
 }
 
 func isNull(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.Tag == "!!null"
 }
 
-func (r *Rules) addFolder(folder *yaml.Node, parent string) error {
+func (p *ruleParser) addFolder(folder *yaml.Node, parent string) error {
 	seen := make(map[string]bool)
 	for i := 0; i < len(folder.Content); i += 2 {
 		key, val := folder.Content[i], folder.Content[i+1]
@@ -157,14 +189,14 @@ func (r *Rules) addFolder(folder *yaml.Node, parent string) error {
 		}
 		seen[key.Value] = true
 
-		loc, err := validateLocation(filepath.Join(parent, key.Value))
+		loc, err := resolveFolder(strings.TrimSpace(key.Value), parent, p.root)
 		if err != nil {
 			return fmt.Errorf("line %d: %w", key.Line, err)
 		}
 		if val.Kind == yaml.MappingNode {
-			err = r.addFolder(val, loc)
+			err = p.addFolder(val, loc)
 		} else {
-			err = r.addExtensions(val, loc)
+			err = p.addMatchers(val, loc)
 		}
 		if err != nil {
 			return err
@@ -173,39 +205,89 @@ func (r *Rules) addFolder(folder *yaml.Node, parent string) error {
 	return nil
 }
 
-func (r *Rules) addExtensions(val *yaml.Node, loc string) error {
+func (p *ruleParser) addMatchers(val *yaml.Node, loc string) error {
 	items := []*yaml.Node{val}
 	if val.Kind == yaml.SequenceNode {
 		items = val.Content
 	}
 	for _, item := range items {
 		if item.Kind != yaml.ScalarNode {
-			return fmt.Errorf("line %d: %s: expected extensions", item.Line, loc)
+			return fmt.Errorf("line %d: expected extensions or name patterns", item.Line)
 		}
 		if isNull(item) {
 			continue
 		}
-		for _, e := range strings.FieldsFunc(item.Value, isSeparator) {
-			if ext := normalizeExt(e); ext != "" {
-				*r = append(*r, Rule{Extension: ext, Location: loc})
-			}
+		if loc == p.root {
+			return fmt.Errorf("line %d: %s is the folder being sorted, choose another one", item.Line, loc)
+		}
+		var err error
+		if !isPattern(item.Value) {
+			err = p.addExtensions(item.Value, loc)
+		} else if item == val && strings.ContainsFunc(item.Value, isSeparator) {
+			err = fmt.Errorf("write name patterns as a list, like [%q]", item.Value)
+		} else {
+			err = p.addPattern(item.Value, loc)
+		}
+		if err != nil {
+			return fmt.Errorf("line %d: %w", item.Line, err)
 		}
 	}
 	return nil
+}
+
+func isPattern(s string) bool {
+	return strings.ContainsAny(s, "*?")
 }
 
 func isSeparator(c rune) bool {
 	return c == ',' || unicode.IsSpace(c)
 }
 
-func (r Rules) LocationFor(ext string) (string, bool) {
-	ext = normalizeExt(ext)
+func (p *ruleParser) addPattern(pattern, loc string) error {
+	pattern = strings.ToLower(pattern)
+	if _, err := path.Match(pattern, ""); err != nil {
+		return fmt.Errorf("invalid name pattern %q", pattern)
+	}
+	p.rules = append(p.rules, Rule{NamePattern: pattern, Location: loc})
+	return nil
+}
+
+func (p *ruleParser) addExtensions(list, loc string) error {
+	for _, item := range strings.FieldsFunc(list, isSeparator) {
+		ext := normalizeExt(item)
+		if ext == "" {
+			continue
+		}
+		if ext != filepath.Ext(ext) {
+			return fmt.Errorf("%q is not a single extension, use a name pattern like \"*%s\"", item, ext)
+		}
+		p.rules = append(p.rules, Rule{Extension: ext, Location: loc})
+	}
+	return nil
+}
+
+func (r Rules) LocationFor(fileName string) (string, bool) {
+	fileName = strings.ToLower(fileName)
 	for _, rule := range r {
-		if rule.Extension == ext {
+		if rule.matchesName(fileName) {
+			return rule.Location, true
+		}
+	}
+	ext := filepath.Ext(fileName)
+	for _, rule := range r {
+		if rule.Extension != "" && rule.Extension == ext {
 			return rule.Location, true
 		}
 	}
 	return "", false
+}
+
+func (r Rule) matchesName(lowerName string) bool {
+	if r.NamePattern == "" {
+		return false
+	}
+	matched, _ := path.Match(r.NamePattern, lowerName)
+	return matched
 }
 
 func (r Rules) Destinations() []string {
@@ -218,20 +300,20 @@ func (r Rules) Destinations() []string {
 	return dests
 }
 
-func (c *Config) Load() (Rules, error) {
+func (c *Config) Load(root string) (Rules, error) {
 	data, err := os.ReadFile(c.path)
 	if err != nil {
 		return nil, err
 	}
-	rules, err := parseRules(data)
+	rules, err := parseRules(data, root)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", c.path, err)
 	}
 	return rules, nil
 }
 
-func (c *Config) loadLogged() (Rules, error) {
-	rules, err := c.Load()
+func (c *Config) loadLogged(root string) (Rules, error) {
+	rules, err := c.Load(root)
 	if err != nil && !c.broken {
 		log.Printf("config error: %v (no files will be moved until it is fixed)", err)
 	} else if err == nil && c.broken {

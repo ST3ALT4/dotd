@@ -1,8 +1,10 @@
 package src
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -38,6 +40,7 @@ type fileState struct {
 }
 
 type Tracker struct {
+	ctx            context.Context
 	root           string
 	cfg            *Config
 	pending        map[string]fileState
@@ -46,9 +49,10 @@ type Tracker struct {
 	minAge         time.Duration
 }
 
-func NewTracker(root string, cfg *Config) *Tracker {
+func NewTracker(ctx context.Context, root string, cfg *Config) *Tracker {
 	return &Tracker{
-		root:           root,
+		ctx:            ctx,
+		root:           filepath.Clean(root),
 		cfg:            cfg,
 		pending:        make(map[string]fileState),
 		modsAtLastScan: make(map[string]time.Time),
@@ -65,9 +69,8 @@ func (t *Tracker) Poll() {
 	cur := make(map[string]time.Time, len(t.dests)+1)
 	cur[t.root] = rootInfo.ModTime()
 	for _, d := range t.dests {
-		p := filepath.Join(t.root, d)
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			cur[p] = info.ModTime()
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			cur[d] = info.ModTime()
 		}
 	}
 	if len(t.pending) == 0 && !t.cfg.broken && sameMods(cur, t.modsAtLastScan) {
@@ -90,7 +93,7 @@ func sameMods(a, b map[string]time.Time) bool {
 }
 
 func (t *Tracker) Scan() {
-	rules, err := t.cfg.loadLogged()
+	rules, err := t.cfg.loadLogged(t.root)
 	if err != nil {
 		clear(t.pending)
 		return
@@ -98,9 +101,9 @@ func (t *Tracker) Scan() {
 	t.rememberDests(rules.Destinations())
 
 	seen := make(map[string]bool)
-	t.scanDir(rules, t.root, "", seen)
+	t.scanDir(rules, t.root, seen)
 	for _, d := range t.dests {
-		t.scanDir(rules, filepath.Join(t.root, d), d, seen)
+		t.scanDir(rules, d, seen)
 	}
 
 	for p := range t.pending {
@@ -112,16 +115,30 @@ func (t *Tracker) Scan() {
 
 func (t *Tracker) rememberDests(ds []string) {
 	for _, d := range ds {
-		if !slices.Contains(t.dests, d) {
+		if isWithin(d, t.root) && !slices.Contains(t.dests, d) {
 			t.dests = append(t.dests, d)
 		}
 	}
 }
 
-func (t *Tracker) scanDir(rules Rules, dir, home string, seen map[string]bool) {
+func isWithin(path, parent string) bool {
+	rel, err := filepath.Rel(parent, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo)
+}
+
+func (t *Tracker) scanDir(rules Rules, dir string, seen map[string]bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if home == "" || !errors.Is(err, fs.ErrNotExist) {
+		if dir == t.root || !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("scan %s: %v", dir, err)
 		}
 		return
@@ -133,12 +150,11 @@ func (t *Tracker) scanDir(rules Rules, dir, home string, seen map[string]bool) {
 			continue
 		}
 
-		ext := strings.ToLower(filepath.Ext(name))
-		if partialExts[ext] {
+		if partialExts[strings.ToLower(filepath.Ext(name))] {
 			continue
 		}
-		loc, ok := rules.LocationFor(ext)
-		if !ok || (home != "" && loc == home) {
+		loc, ok := rules.LocationFor(name)
+		if !ok || sameDir(loc, dir) {
 			continue
 		}
 
@@ -159,7 +175,7 @@ func (t *Tracker) scanDir(rules Rules, dir, home string, seen map[string]bool) {
 			continue
 		}
 
-		dest, err := t.move(path, filepath.Join(t.root, loc))
+		dest, err := t.move(path, loc)
 		if err != nil {
 			log.Printf("move %s: %v", path, err)
 			delete(t.pending, path)
@@ -172,26 +188,123 @@ func (t *Tracker) scanDir(rules Rules, dir, home string, seen map[string]bool) {
 }
 
 func (t *Tracker) move(src, dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := t.createDirUnlessDriveMissing(dir); err != nil {
 		return "", err
 	}
+	name := filepath.Base(src)
+	dest, err := renameWithoutReplacing(src, dir, name)
+	if errors.Is(err, syscall.EXDEV) {
+		return t.moveAcrossFilesystems(src, dir, name)
+	}
+	return dest, err
+}
+
+func (t *Tracker) createDirUnlessDriveMissing(dir string) error {
+	home, err := os.UserHomeDir()
+	if isWithin(dir, t.root) || (err == nil && isWithin(dir, home)) {
+		return os.MkdirAll(dir, 0o755)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+func renameWithoutReplacing(src, dir, name string) (string, error) {
 	for {
-		dest := uniquePath(dir, filepath.Base(src))
-		err := os.Link(src, dest)
-		switch {
-		case err == nil:
-			if err := os.Remove(src); err != nil {
-				_ = os.Remove(dest)
-				return "", err
-			}
-			return dest, nil
-		case errors.Is(err, fs.ErrExist):
+		dest := uniquePath(dir, name)
+		claim, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, fs.ErrExist) {
 			continue
-		case errors.Is(err, syscall.EXDEV):
-			return "", err
-		default:
-			return dest, os.Rename(src, dest)
 		}
+		if err != nil {
+			return "", err
+		}
+		claim.Close()
+		if err := os.Rename(src, dest); err != nil {
+			_ = os.Remove(dest)
+			return "", err
+		}
+		return dest, nil
+	}
+}
+
+func (t *Tracker) moveAcrossFilesystems(src, dir, name string) (string, error) {
+	tmp, err := copyToTemp(t.ctx, src, dir)
+	if err != nil {
+		return "", err
+	}
+	dest, err := renameWithoutReplacing(tmp, dir, name)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	syncDir(dir)
+	if err := os.Remove(src); err != nil {
+		_ = os.Remove(dest)
+		return "", err
+	}
+	return dest, nil
+}
+
+func copyToTemp(ctx context.Context, src, dir string) (tmpPath string, err error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	before, err := in.Stat()
+	if err != nil {
+		return "", err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".dotd-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		tmp.Close()
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	if _, err := io.Copy(tmp, cancellableReader{ctx, in}); err != nil {
+		return "", err
+	}
+	after, err := os.Stat(src)
+	if err != nil {
+		return "", err
+	}
+	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return "", errors.New("file changed while it was being copied")
+	}
+
+	_ = tmp.Chmod(before.Mode().Perm())
+	_ = os.Chtimes(tmp.Name(), time.Time{}, before.ModTime())
+
+	if err := tmp.Sync(); err != nil {
+		return "", err
+	}
+	return tmp.Name(), tmp.Close()
+}
+
+type cancellableReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c cancellableReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
 	}
 }
 

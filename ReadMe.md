@@ -1,6 +1,6 @@
 # dotd
 
-A small daemon that keeps your `~/Downloads` folder tidy. New files are moved into folders by type, so PDFs go to `docs/pdf`, images to `images/png`, and so on.
+A small daemon that keeps your `~/Downloads` folder tidy. New files are moved into folders by type, so PDFs go to `docs/pdf`, images to `images/png`, and so on. Rules can also match file names and send files to folders outside `~/Downloads`.
 
 ![dotd sorting a messy Downloads folder into folders by type](docs/demo.gif)
 
@@ -32,7 +32,7 @@ To have it start automatically when your system boots, run `dotd install` once.
 
 ## Configuration
 
-On first run, dotd creates `~/.config/dotd/dotd.yaml` with a categorized set of defaults. It is a YAML file: keys are nested folders inside `~/Downloads`, and the innermost key lists the extensions that go there.
+On first run, dotd creates `~/.config/dotd/dotd.yaml` with a categorized set of defaults. It is a YAML file: keys are nested folders, and the innermost key lists the extensions or file names that go there.
 
 ```yaml
 docs:
@@ -50,8 +50,25 @@ The default tree covers `docs`, `images`, `audio`, `video`, `archives`, `install
 
 - Extensions can be separated by spaces or commas, or written as a YAML list (`word: [.doc, .docx]`). The leading dot is optional and case does not matter.
 - `docs/pdf: .pdf` also works as shorthand for a nested path.
-- Paths must stay inside `~/Downloads` (no absolute paths, no `..`).
-- The first matching rule wins, so put overrides above the generic ones.
+- A folder can appear only once at each level, and `..` is not allowed.
+- The first matching rule wins, but name patterns always win over extensions.
+
+### Matching by name and moving outside Downloads
+
+```yaml
+~/Documents/invoices: ["*invoice*.pdf", "*receipt*"]
+~/Pictures/screenshots: ["Screenshot*"]
+/mnt/usb/movies: .mkv
+docs:
+  pdf: .pdf
+```
+
+- `*` matches any text, `?` matches one character and `[0-9]` matches one character from a set. Case does not matter.
+- Write patterns as a quoted list. YAML does not accept an unquoted `*` at the start.
+- A pattern must match the whole name. Prefer `"report*.pdf"` over `"report?.pdf"` so that copies like `report1 (1).pdf` match too.
+- Folders starting with `~/` or `/` are outside `~/Downloads`. All others are inside it.
+- Outside folders only receive files: dotd never scans them or moves anything out of them, so changing a rule does not re-sort files already there.
+- Outside your home folder, the parent folder must already exist. This stops dotd from writing to your main disk when a drive is unplugged.
 
 Edit the file to add your own, then run `dotd reload` to rescan `~/Downloads` immediately (new changes are also picked up automatically):
 
@@ -73,12 +90,13 @@ Existing config files are never rewritten. To adopt the newer defaults, rename `
 
 ## How it works
 
-- dotd checks the modified time of `~/Downloads` and of each destination folder in `dotd.yaml`, and only scans when something changed.
+- dotd checks the modified time of `~/Downloads` and of each destination folder inside it, and only scans when something changed.
 - A file is moved only after its size has stopped changing and it has not been modified for 5 seconds, so downloads in progress are left alone.
 - Unfinished browser downloads (`.crdownload`, `.part`, `.tmp`) are ignored.
 - If a file with the same name already exists, the new one is renamed, like `report (1).pdf`. An existing file is never overwritten.
+- Moving to another drive copies the file first and deletes the original only once the copy is complete.
 - If `dotd.yaml` is unreadable or invalid, nothing is moved and the log says so once (and again when it is fixed).
-- Files directly in `~/Downloads` are moved. Destination folders named in `dotd.yaml` are also checked: a file whose extension maps to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
+- Files directly in `~/Downloads` are moved. Destination folders inside `~/Downloads` are also checked: a file whose rule points to a different folder (for example a `.png` in `docs/pdf`) is moved to its rule folder. Other subfolders are not touched.
 - After editing rules, `dotd reload` rechecks everything, including folders you removed from the config.
 
 ## Logs
