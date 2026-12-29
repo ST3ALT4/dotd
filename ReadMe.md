@@ -22,6 +22,8 @@ go build -o ~/.local/bin/dotd .
 
 Make sure `~/.local/bin` is in your `PATH`.
 
+To update later, build again and run `dotd install`, which restarts the service with the new version.
+
 ## Quick start
 
 dotd starts sorting as soon as it runs. To try it until the next reboot:

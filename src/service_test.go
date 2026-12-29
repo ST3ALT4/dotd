@@ -1,6 +1,7 @@
 package src
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,5 +75,64 @@ func TestWaitForDaemonExit(t *testing.T) {
 	}
 	if waited := time.Since(start); waited < heldFor {
 		t.Errorf("wait returned after %s, before the lock was released", waited)
+	}
+}
+
+func fakeSystemctl(t *testing.T, exitCode int) (calls func() string) {
+	t.Helper()
+	bin := t.TempDir()
+	callLog := filepath.Join(bin, "calls")
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s'\nexit %d\n", callLog, exitCode)
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return func() string {
+		b, _ := os.ReadFile(callLog)
+		return string(b)
+	}
+}
+
+func installedUnit(t *testing.T) string {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	up, err := unitPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	touch(t, up)
+	return up
+}
+
+func TestEnableAndRestart(t *testing.T) {
+	calls := fakeSystemctl(t, 0)
+	if err := enableAndRestart(); err != nil {
+		t.Fatal(err)
+	}
+	want := "--user daemon-reload\n--user enable dotd.service\n--user restart dotd.service\n"
+	if got := calls(); got != want {
+		t.Errorf("systemctl calls:\n%swant:\n%s", got, want)
+	}
+}
+
+func TestUninstall(t *testing.T) {
+	fakeSystemctl(t, 0)
+	up := installedUnit(t)
+	if err := Uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	if exists(up) {
+		t.Error("the unit file was not removed")
+	}
+}
+
+func TestUninstall_FailureIsReportedAndKeepsUnit(t *testing.T) {
+	fakeSystemctl(t, 1)
+	up := installedUnit(t)
+	if err := Uninstall(); err == nil {
+		t.Error("systemctl failed, but uninstall reported success")
+	}
+	if !exists(up) {
+		t.Error("the unit file was removed although the service was not stopped")
 	}
 }

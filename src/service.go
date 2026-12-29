@@ -105,10 +105,7 @@ func Install() error {
 		return err
 	}
 
-	if err := systemctl("daemon-reload"); err != nil {
-		return err
-	}
-	if err := systemctl("enable", "--now", unitName); err != nil {
+	if err := enableAndRestart(); err != nil {
 		return err
 	}
 	fmt.Println("installed and started:", up)
@@ -123,20 +120,51 @@ func Install() error {
 	return nil
 }
 
+func enableAndRestart() error {
+	for _, args := range [][]string{
+		{"daemon-reload"},
+		{"enable", unitName},
+		{"restart", unitName},
+	} {
+		if err := systemctl(args...); err != nil {
+			return fmt.Errorf("systemctl %s: %w", args[0], err)
+		}
+	}
+	return nil
+}
+
 func Uninstall() error {
 	if !systemdAvailable() {
 		return errors.New("systemctl not found")
 	}
-	_ = systemctl("disable", "--now", unitName)
-
 	up, err := unitPath()
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(up); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(up); errors.Is(err, os.ErrNotExist) {
+		fmt.Println("autostart is not installed")
+		return nil
+	}
+
+	if err := systemctl("disable", "--now", unitName); err != nil {
+		return fmt.Errorf("stopping the service: %w", err)
+	}
+	if err := os.Remove(up); err != nil {
 		return err
 	}
-	_ = systemctl("daemon-reload")
+	if err := systemctl("daemon-reload"); err != nil {
+		return fmt.Errorf("systemctl daemon-reload: %w", err)
+	}
 	fmt.Println("autostart removed")
+
+	if u, err := user.Current(); err == nil && isLingering(u.Username) {
+		fmt.Printf("note: your user services still start at boot before you log in\n"+
+			"      if nothing else needs that, run `loginctl disable-linger %s`\n", u.Username)
+	}
 	return nil
+}
+
+func isLingering(username string) bool {
+	_, err := os.Stat(filepath.Join("/var/lib/systemd/linger", username))
+	return err == nil
 }
