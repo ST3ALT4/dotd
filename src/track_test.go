@@ -806,6 +806,24 @@ func TestScan_DuplicateStaysWithItsOriginal(t *testing.T) {
 	}
 }
 
+func TestMove_RemovesAbandonedCopies(t *testing.T) {
+	root := t.TempDir()
+	dir := dirOnOtherFilesystem(t, root)
+	src := filepath.Join(root, "a.iso")
+	touch(t, src)
+	abandoned := filepath.Join(dir, tempCopyPrefix+"123")
+	unrelated := filepath.Join(dir, ".dotd-notes")
+	touch(t, abandoned)
+	touch(t, unrelated)
+
+	if _, err := newTestTracker(root, minimalCfg(t)).move(src, dir, builtinDuplicateName); err != nil {
+		t.Fatal(err)
+	}
+	if exists(abandoned) || !exists(unrelated) {
+		t.Errorf("abandoned copy still there: %v, unrelated file kept: %v", exists(abandoned), exists(unrelated))
+	}
+}
+
 func TestPrepareFolders_ReportsBlockedDownloads(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

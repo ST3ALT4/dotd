@@ -27,6 +27,8 @@ var partialExts = map[string]bool{
 
 var companionExts = []string{".part", ".aria2"}
 
+const tempCopyPrefix = ".dotd-copy-"
+
 var errStillBeingWritten = errors.New("file is still being written")
 
 func DownloadsDir() (string, error) {
@@ -282,6 +284,7 @@ func (t *Tracker) moveAcrossFilesystems(src, dir, name, template string) (string
 		return "", errStillBeingWritten
 	}
 
+	removeAbandonedCopies(dir)
 	tmp, err := copyToTemp(t.ctx, in, original, dir)
 	if err != nil {
 		return "", err
@@ -297,6 +300,24 @@ func (t *Tracker) moveAcrossFilesystems(src, dir, name, template string) (string
 		return "", err
 	}
 	return dest, nil
+}
+
+func removeAbandonedCopies(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), tempCopyPrefix) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if err := os.Remove(path); err != nil {
+			log.Printf("removing abandoned copy: %v", err)
+			continue
+		}
+		log.Printf("removed abandoned copy %s", path)
+	}
 }
 
 func removeIfUnchanged(src string, opened *os.File, original fs.FileInfo) error {
@@ -322,7 +343,7 @@ func isOpenForWriting(f *os.File) bool {
 }
 
 func copyToTemp(ctx context.Context, in io.Reader, original fs.FileInfo, dir string) (tmpPath string, err error) {
-	tmp, err := os.CreateTemp(dir, ".dotd-*")
+	tmp, err := os.CreateTemp(dir, tempCopyPrefix+"*")
 	if err != nil {
 		return "", err
 	}
