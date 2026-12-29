@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// ── rotatingWriter ────────────────────────────────────────────────────────────
-
 func TestRotatingWriter_WritesData(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.log")
@@ -41,14 +39,13 @@ func TestRotatingWriter_RotatesWhenLimitExceeded(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rot.log")
 
-	// maxSize = 10 bytes so the second write triggers rotation.
 	rw, err := newRotatingWriter(path, 10)
 	if err != nil {
 		t.Fatalf("NewRotatingWriter: %v", err)
 	}
 	defer rw.Close()
 
-	first := []byte("1234567890") // exactly maxSize
+	first := []byte("1234567890")
 	if _, err := rw.Write(first); err != nil {
 		t.Fatalf("first Write: %v", err)
 	}
@@ -59,7 +56,6 @@ func TestRotatingWriter_RotatesWhenLimitExceeded(t *testing.T) {
 	}
 	rw.Close()
 
-	// The backup file must contain the first write.
 	backup := path + ".1"
 	bdata, err := os.ReadFile(backup)
 	if err != nil {
@@ -69,7 +65,6 @@ func TestRotatingWriter_RotatesWhenLimitExceeded(t *testing.T) {
 		t.Errorf("backup = %q, want %q", bdata, first)
 	}
 
-	// The active log must contain only the second write.
 	adata, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("active log missing: %v", err)
@@ -83,7 +78,6 @@ func TestRotatingWriter_OverwritesPreviousBackup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rot.log")
 
-	// Pre-create a stale backup so we can verify it gets replaced.
 	if err := os.WriteFile(path+".1", []byte("stale"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +88,8 @@ func TestRotatingWriter_OverwritesPreviousBackup(t *testing.T) {
 	}
 	defer rw.Close()
 
-	rw.Write([]byte("12345"))   // fills limit
-	rw.Write([]byte("fresh\n")) // triggers rotation
+	rw.Write([]byte("12345"))
+	rw.Write([]byte("fresh\n"))
 	rw.Close()
 
 	bdata, _ := os.ReadFile(path + ".1")
@@ -119,28 +113,23 @@ func TestRotatingWriter_ConcurrentWrites(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rw.Write([]byte("line\n")) //nolint:errcheck
+			_, _ = rw.Write([]byte("line\n"))
 		}()
 	}
 	wg.Wait()
 
-	// No assertion on exact content — just must not panic or deadlock.
 }
 
 func TestRotatingWriter_SeedsExistingSize(t *testing.T) {
-	// If the log file is already at/near maxSize when the writer is opened,
-	// the very first write must trigger rotation rather than silently appending
-	// past the cap.
 	dir := t.TempDir()
 	path := filepath.Join(dir, "big.log")
 
-	// Pre-fill to exactly maxSize.
 	existing := bytes.Repeat([]byte("x"), 20)
 	if err := os.WriteFile(path, existing, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	rw, err := newRotatingWriter(path, 20) // maxSize == existing size
+	rw, err := newRotatingWriter(path, 20)
 	if err != nil {
 		t.Fatalf("NewRotatingWriter: %v", err)
 	}
@@ -149,7 +138,6 @@ func TestRotatingWriter_SeedsExistingSize(t *testing.T) {
 	rw.Write([]byte("trigger\n"))
 	rw.Close()
 
-	// The original content should now be in the backup.
 	bdata, err := os.ReadFile(path + ".1")
 	if err != nil {
 		t.Fatalf("backup not created: %v", err)

@@ -43,7 +43,6 @@ func TestUniquePath_PreservesExtension(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, filepath.Join(dir, "archive.tar.gz"))
 
-	// filepath.Ext only strips the last extension (.gz), so base = "archive.tar".
 	got := uniquePath(dir, "archive.tar.gz")
 	want := filepath.Join(dir, "archive.tar (1).gz")
 	if got != want {
@@ -65,8 +64,6 @@ func TestUniquePath_NoExtensionFile(t *testing.T) {
 func TestUniquePath_SymlinkCountsAsOccupied(t *testing.T) {
 	dir := t.TempDir()
 
-	// Create a symlink at "link.pdf" — uniquePath uses Lstat so it must treat
-	// the symlink as an existing file.
 	target := filepath.Join(dir, "real.pdf")
 	touch(t, target)
 	link := filepath.Join(dir, "link.pdf")

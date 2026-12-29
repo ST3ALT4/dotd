@@ -66,7 +66,6 @@ images/png: png
 		}
 	}
 
-	// Verify live reload: appending a new rule is picked up immediately.
 	if err := os.WriteFile(confPath, []byte(content+"audio/mp3: .mp3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +205,7 @@ func TestConfigErrorLoggedOncePerState(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "dotd.conf")
 	cfg := NewConfigForPath(p)
 	for i := 0; i < 3; i++ {
-		cfg.LocationFor(".pdf") // file is missing
+		cfg.LocationFor(".pdf")
 	}
 	if n := strings.Count(buf.String(), "no files will be moved"); n != 1 {
 		t.Fatalf("broken config logged %d times, want 1:\n%s", n, buf.String())

@@ -12,14 +12,11 @@ import (
 
 const unitName = "dotd.service"
 
-// systemdAvailable reports whether systemctl is present on PATH, indicating
-// this is a systemd-based system.
 func systemdAvailable() bool {
 	_, err := exec.LookPath("systemctl")
 	return err == nil
 }
 
-// systemctl runs `systemctl --user <args...>`.
 func systemctl(args ...string) error {
 	cmd := exec.Command("systemctl", append([]string{"--user"}, args...)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -32,13 +29,10 @@ func systemctl(args ...string) error {
 	return nil
 }
 
-// systemdActive reports whether the dotd systemd user service is currently running.
 func systemdActive() bool {
 	return systemdAvailable() && systemctl("is-active", "--quiet", unitName) == nil
 }
 
-// unitPath returns the canonical location of the systemd user unit file:
-// ~/.config/systemd/user/dotd.service.
 func unitPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -47,7 +41,6 @@ func unitPath() (string, error) {
 	return filepath.Join(home, ".config", "systemd", "user", unitName), nil
 }
 
-// unitFile returns the systemd user unit that runs the binary at exe.
 func unitFile(exe string) string {
 	return fmt.Sprintf(`[Unit]
 Description=dotd - Downloads organizer
@@ -63,16 +56,21 @@ WantedBy=default.target
 `, systemdQuote(exe))
 }
 
-// systemdQuote quotes s as one word of an ExecStart= line. systemd's rules
-// differ from Go's: besides \ and ", "%" (unit specifiers) and "$" (variable
-// expansion) must be doubled to be taken literally.
 func systemdQuote(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`)
 	return `"` + r.Replace(s) + `"`
 }
 
-// Install registers dotd as a systemd user service that starts on boot,
-// and starts it now.
+func stopManuallyStartedDaemon() error {
+	if systemdActive() {
+		return nil
+	}
+	if _, running := runningPID(lockFilePath()); !running {
+		return nil
+	}
+	return Stop()
+}
+
 func Install() error {
 	if !systemdAvailable() {
 		return errors.New("systemctl not found: autostart needs a systemd-based Linux")
@@ -90,13 +88,8 @@ func Install() error {
 			"  go build -o ~/.local/bin/dotd . && ~/.local/bin/dotd install")
 	}
 
-	// A manually started daemon would clash with the service on the lock file.
-	if !systemdActive() {
-		if _, ok := runningPID(lockFilePath()); ok {
-			if err := Stop(); err != nil {
-				return err
-			}
-		}
+	if err := stopManuallyStartedDaemon(); err != nil {
+		return err
 	}
 
 	unit := unitFile(exe)
@@ -120,7 +113,6 @@ func Install() error {
 	}
 	fmt.Println("installed and started:", up)
 
-	// User services normally start at login. Lingering makes them start at boot.
 	if u, err := user.Current(); err == nil {
 		if out, err := exec.Command("loginctl", "enable-linger", u.Username).CombinedOutput(); err != nil {
 			fmt.Printf("note: could not enable lingering (%s)\n"+
@@ -131,7 +123,6 @@ func Install() error {
 	return nil
 }
 
-// Uninstall stops the service, disables autostart and removes the unit file.
 func Uninstall() error {
 	if !systemdAvailable() {
 		return errors.New("systemctl not found")

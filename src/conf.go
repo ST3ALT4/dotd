@@ -17,28 +17,20 @@ const (
 	configFileName = "dotd.conf"
 )
 
-// fileConfig maps a file extension to the folder (relative to the root)
-// where files with that extension should be placed.
 type fileConfig struct {
 	Extension string
 	Location  string
 }
 
-// Config holds the path to dotd.conf and evaluates rules lazily from disk
-// so idle memory usage stays minimal.
 type Config struct {
 	path   string
-	broken bool // last read failed; used to log only on state changes
+	broken bool
 }
 
-// NewConfigForPath returns a Config backed by the given file path.
 func NewConfigForPath(path string) *Config {
 	return &Config{path: path}
 }
 
-// defaultConf is the config written on first run. It is the single source of
-// truth for the default rules: defaultEntries parses it with the same parser
-// the daemon uses on the user's file.
 const defaultConf = `# dotd configuration.
 #
 # Nested folders: a key with no value is a folder, a key followed by a list of
@@ -87,8 +79,6 @@ code:
   python: .ipynb
 `
 
-// defaultEntries returns the built-in extension-to-folder rules, parsed from
-// the default config text.
 func defaultEntries() []fileConfig {
 	var out []fileConfig
 	_ = walkReader(strings.NewReader(defaultConf), func(ext, loc string) bool {
@@ -98,7 +88,6 @@ func defaultEntries() []fileConfig {
 	return out
 }
 
-// configPath returns ~/.config/dotd/dotd.conf, expanded properly.
 func configPath() (dir string, file string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -108,7 +97,6 @@ func configPath() (dir string, file string, err error) {
 	return dir, filepath.Join(dir, configFileName), nil
 }
 
-// writeDefaultConfig writes the default config text to path.
 func writeDefaultConfig(path string) error {
 	if err := os.WriteFile(path, []byte(defaultConf), 0o644); err != nil {
 		return fmt.Errorf("writing config: %w", err)
@@ -116,7 +104,6 @@ func writeDefaultConfig(path string) error {
 	return nil
 }
 
-// validateLocation cleans loc and checks it is a relative path inside the root.
 func validateLocation(loc string) (string, error) {
 	loc = filepath.Clean(strings.TrimSpace(loc))
 	if loc == "." || filepath.IsAbs(loc) || loc == ".." ||
@@ -126,8 +113,6 @@ func validateLocation(loc string) (string, error) {
 	return loc, nil
 }
 
-// normalizeExt lowercases ext and ensures a leading dot. It returns "" for an
-// empty extension.
 func normalizeExt(ext string) string {
 	ext = strings.ToLower(strings.TrimSpace(ext))
 	if ext == "" || ext == "." {
@@ -139,8 +124,6 @@ func normalizeExt(ext string) string {
 	return ext
 }
 
-// stripComment removes a "#" comment: a "#" at the start of the line or
-// preceded by a space.
 func stripComment(s string) string {
 	for i := 0; i < len(s); i++ {
 		if s[i] == '#' && (i == 0 || s[i-1] == ' ') {
@@ -150,15 +133,12 @@ func stripComment(s string) string {
 	return s
 }
 
-// frame is one open key while walking the nested config.
 type frame struct {
 	indent int
-	path   string // full cleaned folder path down to this key
-	skip   bool   // invalid key, or under a leaf/invalid key: ignore the subtree
+	path   string
+	skip   bool
 }
 
-// walkReader streams config text and calls fn for every (extension, folder)
-// rule in file order until fn returns false. Memory use is O(nesting depth).
 func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
 	var stack []frame
 	sc := bufio.NewScanner(r)
@@ -170,7 +150,7 @@ func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
 		}
 		indent := len(raw) - len(strings.TrimLeft(raw, " "))
 		if strings.HasPrefix(raw[indent:], "\t") {
-			continue // tabs are not allowed for indentation
+			continue
 		}
 
 		key, val, ok := strings.Cut(line, ":")
@@ -201,10 +181,9 @@ func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
 		}
 
 		if val == "" {
-			stack = append(stack, f) // folder: children nest under it
+			stack = append(stack, f)
 			continue
 		}
-		// Leaf: its extensions go to f.path. Children of a leaf are ignored.
 		leaf := f
 		leaf.skip = true
 		stack = append(stack, leaf)
@@ -223,9 +202,6 @@ func walkReader(r io.Reader, fn func(ext, loc string) bool) error {
 	return sc.Err()
 }
 
-// walkConf streams the config file at c.path through walkReader. A read
-// failure is logged when it starts and again when it recovers, not on every
-// call, so a broken config cannot flood the log.
 func (c *Config) walkConf(fn func(ext, loc string) bool) error {
 	err := c.walk(fn)
 	if err != nil && !c.broken {
@@ -246,8 +222,6 @@ func (c *Config) walk(fn func(ext, loc string) bool) error {
 	return walkReader(f, fn)
 }
 
-// LocationFor lazily streams dotd.conf for the destination folder matching
-// ext (first match wins), keeping only O(nesting depth) state in memory.
 func (c *Config) LocationFor(ext string) (string, bool) {
 	ext = normalizeExt(ext)
 	if ext == "" {
@@ -267,9 +241,6 @@ func (c *Config) LocationFor(ext string) (string, bool) {
 	return found, ok
 }
 
-// Destinations returns the distinct destination folders named in dotd.conf,
-// in first-seen order. It streams the file once and keeps only the folder
-// names, not the rule set.
 func (c *Config) Destinations() []string {
 	var dests []string
 	seen := make(map[string]bool)
@@ -283,8 +254,6 @@ func (c *Config) Destinations() []string {
 	return dests
 }
 
-// InitConfig ensures ~/.config/dotd/dotd.conf exists (creating it with defaults
-// if missing) and returns a lazy Config handle.
 func InitConfig() (*Config, error) {
 	dir, file, err := configPath()
 	if err != nil {
